@@ -1,85 +1,219 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+} from '@nestjs/common';
+
 import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, ILike, Not } from 'typeorm';
+
 import { Product } from './entities/product.entity.js';
-import { Repository } from 'typeorm';
-import { CreateProductDto } from './dtos/create-product.dto.js';
 import { UpdateProductDto } from './dtos/update-product.dto.js';
-// private readonly products: Product[] = [
-//     {
-// id: 'prod-001',
-// slug: 'dr-althea-345-relief-cream',
-// name: '345 Relief Cream',
-// brand: 'Dr. Althea',
-// category: 'Moisturizer',
-// description: 'Daily hydration and skin barrier care.',
-// price: 18,
-// image:
-//   'https://images.unsplash.com/photo-1608248543803-ba4f8c70ae0b?w=600',
-// isAvailable: true,
-//     },
-//     {
-//       id: 'prod-002',
-//       slug: 'celimax-retinal-shot',
-//       name: 'Retinal Shot',
-//       brand: 'Celimax',
-//       category: 'Serum',
-//       description: 'Advanced skincare serum.',
-//       price: 15,
-//       image:
-//         'https://images.unsplash.com/photo-1620916566398-39f1143ab7be?w=600',
-//       isAvailable: true,
-//     },
-//     {
-//       id: 'prod-006',
-//       slug: 'medicube-cleanser',
-//       name: 'Cleanser',
-//       brand: 'Medicube',
-//       category: 'Cleanser',
-//       description: 'Daily facial cleansing.',
-//       price: 12,
-//       image: 'https://images.unsplash.com/photo-1556228720-195a672e8a03?w=600',
-//       isAvailable: false,
-//     },
-//   ];
+import {
+  ProductImagesService,
+  ImageChanges,
+} from './product-images.service.js';
+import { ProductImage } from './entities/product-image.entity.js';
 
 @Injectable()
 export class ProductsService {
   constructor(
-    @InjectRepository(Product) private productRepository: Repository<Product>,
+    @InjectRepository(Product)
+    private readonly productRepository: Repository<Product>,
+
+    private readonly productImagesService: ProductImagesService,
   ) {}
 
-  findAll() {
-    return this.productRepository.find();
-  }
+  async findOne(id: number) {
+    const product = await this.productRepository.findOne({
+      where: { id },
+      relations: { images: true },
+    });
 
-  async findOne(slug: string) {
-    const product = await this.productRepository.findOne({ where: { slug } });
-    if (!product)
-      throw new NotFoundException(`Product with slug ${slug} not found `);
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
     return product;
   }
-  create(dto: CreateProductDto) {
-    const newProduct = this.productRepository.create({
-      ...dto,
-      price: dto.price.toFixed(2),
-    });
-    return this.productRepository.save(newProduct);
-  }
-  async update(slug: string, dto: UpdateProductDto) {
-    const newProduct = await this.productRepository.findOne({
-      where: { slug },
-    });
-    if (!newProduct)
-      throw new NotFoundException(`Product with slug ${slug} not found `);
-    if (dto.name !== undefined) newProduct.name = dto.name;
-    if (dto.brand !== undefined) newProduct.brand = dto.brand;
-    if (dto.description !== undefined) newProduct.description = dto.description;
-    if (dto.image !== undefined) newProduct.image = dto.image;
-    if (dto.isAvailable !== undefined) newProduct.isAvailable = dto.isAvailable;
-    if (dto.price !== undefined) newProduct.price = dto.price.toFixed(2);
-    if (dto.slug !== undefined) newProduct.slug = dto.slug;
 
-    return this.productRepository.save(newProduct);
-    
+  async findOneBySlug(slug: string) {
+    const product = await this.productRepository.findOne({
+      where: { slug },
+      relations: { images: true },
+    });
+
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    return product;
+  }
+
+  findAll() {
+    return this.productRepository.find({
+      relations: { images: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  findStorefrontProducts() {
+    return this.productRepository.find({
+      where: { isVisible: true },
+      relations: { images: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async findStorefrontProduct(slug: string) {
+    const product = await this.productRepository.findOne({
+      where: { slug, isVisible: true },
+      relations: { images: true },
+    });
+
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    return product;
+  }
+  async update(
+    slug: string,
+    dto: UpdateProductDto,
+    files: Express.Multer.File[],
+    imageChanges: ImageChanges,
+  ) {
+    const uploadedPublicIds: string[] = [];
+    const deletedPublicIds: string[] = [];
+
+    let result: Product & {images:ProductImage[]};
+
+    try {
+      result = await this.productRepository.manager.transaction(
+        async (manager) => {
+          const productRepository = manager.getRepository(Product);
+
+          const product = await productRepository.findOne({
+            where: { slug },
+          });
+
+          if (!product) {
+            throw new NotFoundException('Product not found');
+          }
+
+          // Check slug uniqueness
+          if (dto.slug !== undefined && dto.slug !== product.slug) {
+            const existing = await productRepository.findOne({
+              where: {
+                slug: dto.slug,
+                id: Not(product.id),
+              },
+              select: { id: true },
+            });
+
+            if (existing) {
+              throw new ConflictException(
+                `Slug "${dto.slug}" is already in use`,
+              );
+            }
+          }
+
+          // Basic information
+          if (dto.name !== undefined) product.name = dto.name;
+          if (dto.brand !== undefined) product.brand = dto.brand;
+          if (dto.slug !== undefined) product.slug = dto.slug;
+
+          // Sale price
+          if (dto.defaultSalePrice !== undefined) {
+            product.defaultSalePrice = dto.defaultSalePrice.toFixed(2);
+          }
+
+          // Content
+          if (dto.shortDescription !== undefined) {
+            product.shortDescription = dto.shortDescription;
+          }
+
+          if (dto.description !== undefined) {
+            product.description = dto.description;
+          }
+
+          if (dto.benefits !== undefined) {
+            product.benefits = dto.benefits;
+          }
+
+          if (dto.ingredients !== undefined) {
+            product.ingredients = dto.ingredients;
+          }
+
+          if (dto.howToUse !== undefined) {
+            product.howToUse = dto.howToUse;
+          }
+
+          // Size
+          if (dto.size !== undefined) {
+            product.size = dto.size === null ? null : dto.size.toFixed(2);
+          }
+
+          if (dto.sizeUnit !== undefined) {
+            product.sizeUnit = dto.sizeUnit;
+          }
+
+          // Visibility
+          if (dto.isVisible !== undefined) {
+            product.isVisible = dto.isVisible;
+          }
+
+          const savedProduct = await productRepository.save(product);
+
+          // Update images in the same transaction
+          const images = await this.productImagesService.updateImages(
+            manager,
+            savedProduct,
+            files,
+            imageChanges,
+            uploadedPublicIds,
+            deletedPublicIds,
+          );
+
+          return {
+            ...savedProduct,
+            images,
+          };
+        },
+      );
+    } catch (error) {
+      // Rollback newly uploaded Cloudinary images
+      await this.productImagesService.deleteCloudinaryImages(uploadedPublicIds);
+
+      throw error;
+    }
+
+    // Delete old Cloudinary images only after DB commit
+    await this.productImagesService.deleteCloudinaryImages(deletedPublicIds);
+
+    return result;
+  }
+
+  async updateVisibility(id: number, isVisible: boolean) {
+    const product = await this.findOne(id);
+    product.isVisible = isVisible;
+
+    return this.productRepository.save(product);
+  }
+
+  async searchProducts(query: string) {
+    const normalizedQuery = (query ?? '').trim();
+
+    if (!normalizedQuery) return [];
+
+    return this.productRepository.find({
+      where: [
+        { name: ILike(`%${normalizedQuery}%`) },
+        { brand: ILike(`%${normalizedQuery}%`) },
+        { description: ILike(`%${normalizedQuery}%`) },
+      ],
+      relations: { images: true },
+      order: { createdAt: 'DESC' },
+    });
   }
 }

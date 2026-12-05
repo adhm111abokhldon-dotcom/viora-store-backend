@@ -7,6 +7,12 @@ import { AppService } from './app.service.js';
 import { ProductsController } from './products/products.controller.js';
 import { ProductsService } from './products/products.service.js';
 import { ProductsModule } from './products/products.module.js';
+import { OrdersModule } from './orders/orders.module.js';
+
+import { AdsModule } from './ads/ads.module.js';
+import { PurchasesModule } from './purchases/purchases.module.js';
+import { CloudinaryModule } from './cloudinary/cloudinary.module.js';
+import { InventoryModule } from './inventory/inventory.module.js';
 
 @Module({
   imports: [
@@ -35,6 +41,14 @@ import { ProductsModule } from './products/products.module.js';
         synchronize: true,
       }),
     }),
+
+    OrdersModule,
+    AdsModule,
+    PurchasesModule,
+    OrdersModule,
+    ProductsModule,
+    InventoryModule,
+    CloudinaryModule,
   ],
 
   controllers: [AppController],

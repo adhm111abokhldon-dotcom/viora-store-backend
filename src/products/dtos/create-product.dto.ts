@@ -1,4 +1,3 @@
-import { Optional } from '@nestjs/common';
 import {
   IsString,
   IsNotEmpty,
@@ -6,6 +5,8 @@ import {
   Min,
   IsBoolean,
   IsOptional,
+  Matches,
+  IsUrl,
 } from 'class-validator';
 
 export class CreateProductDto {
@@ -19,6 +20,7 @@ export class CreateProductDto {
 
   @IsString()
   @IsNotEmpty()
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   slug: string;
 
   @IsString()
@@ -31,6 +33,7 @@ export class CreateProductDto {
 
   @IsString()
   @IsNotEmpty()
+  @IsUrl()
   image: string;
   @IsOptional()
   @IsBoolean()

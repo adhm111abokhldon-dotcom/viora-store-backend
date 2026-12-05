@@ -1,0 +1,83 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  ManyToOne,
+  OneToMany,
+  JoinColumn,
+} from 'typeorm';
+
+import { Ad } from '../../ads/entities/ad.entity.js';
+import { OrderItem } from './order-item.entity.js';
+import { OrderStatus } from '../enums/order-status.enum.js';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+
+@Entity('orders')
+export class Order {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Column({ type: 'varchar', unique: true, length: 50, nullable: true })
+  orderNumber: string | null;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(10)
+  orderId: string;
+
+  @Column({ length: 150 })
+  customerName: string;
+
+  @Column({ length: 30 })
+  phone: string;
+
+  @Column({ type: 'text' })
+  address: string;
+
+  @Column({
+    type: 'enum',
+    enum: OrderStatus,
+    default: OrderStatus.PENDING,
+  })
+  status: OrderStatus;
+
+  @Column({
+    type: 'numeric',
+    precision: 10,
+    scale: 2,
+  })
+  totalAmount: string;
+
+  @Column({
+    type: 'numeric',
+    precision: 10,
+    scale: 2,
+    default: 4,
+  })
+  deliveryCost: string;
+
+  @Column({ default: false })
+  isPaymentReceived: boolean;
+
+  @Column({ type: 'timestamp', nullable: true })
+  confirmedAt: Date | null;
+
+  @ManyToOne(() => Ad, (ad) => ad.orders, {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'adId' })
+  ad: Ad | null;
+
+  @OneToMany(() => OrderItem, (item) => item.order, {
+    cascade: true,
+  })
+  items: OrderItem[];
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}

@@ -1,0 +1,54 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  CreateDateColumn,
+} from 'typeorm';
+
+import { PurchaseItem } from './purchase-item.entity.js';
+
+@Entity('purchases')
+export class Purchase {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Column({ length: 150 })
+  supplierName: string;
+
+  @Column({ type: 'date' })
+  purchaseDate: string;
+
+  @Column({ type: 'text', nullable: true })
+  notes: string | null;
+
+  @Column({ type: 'numeric', precision: 10, scale: 2 })
+  productsCost: string;
+
+  @Column({
+    type: 'numeric',
+    precision: 10,
+    scale: 2,
+    default: 0,
+  })
+  deliveryCost: string;
+
+  @Column({ type: 'numeric', precision: 10, scale: 2 })
+  totalCost: string;
+
+  @Column({ type: 'text', nullable: true })
+  invoiceImageUrl: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  invoicePublicId: string | null;
+
+  @OneToMany(() => PurchaseItem, (item) => item.purchase, {
+    cascade: true,
+  })
+  items: PurchaseItem[];
+  @Column({type: 'varchar', unique: true, length: 30, nullable: true })
+  purchaseNumber: string | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+}

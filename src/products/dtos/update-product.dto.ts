@@ -1,44 +1,65 @@
-import { Optional } from '@nestjs/common';
 import {
-  IsString,
-  IsNotEmpty,
-  IsNumber,
-  Min,
   IsBoolean,
+  IsNumber,
   IsOptional,
+  IsString,
+  IsPositive,
+  MaxLength,
+  Min,
 } from 'class-validator';
 
 export class UpdateProductDto {
-  @IsString()
-  @IsNotEmpty()
   @IsOptional()
+  @IsString()
+  @MaxLength(150)
   name?: string;
 
-  @IsString()
-  @IsNotEmpty()
   @IsOptional()
-  brand?: string;
+  @IsString()
+  @MaxLength(100)
+  brand?: string | null;
 
-  @IsString()
-  @IsNotEmpty()
   @IsOptional()
+  @IsString()
+  @MaxLength(180)
   slug?: string;
 
-  @IsString()
-  @IsNotEmpty()
   @IsOptional()
-  description?: string;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  defaultSalePrice?: number;
 
-  @IsNumber()
-  @Min(0.01)
   @IsOptional()
-  price?: number;
-
   @IsString()
-  @IsNotEmpty()
+  shortDescription?: string | null;
+
   @IsOptional()
-  image?: string;
+  @IsString()
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  benefits?: string | null;
+
+  @IsOptional()
+  @IsString()
+  ingredients?: string | null;
+
+  @IsOptional()
+  @IsString()
+  howToUse?: string | null;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  size?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  sizeUnit?: string | null;
+
   @IsOptional()
   @IsBoolean()
-  isAvailable?: boolean;
+  isVisible?: boolean;
 }
