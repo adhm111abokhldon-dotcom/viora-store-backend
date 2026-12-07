@@ -239,6 +239,7 @@ export class AdsService {
       .select('a.id', 'adId')
       .addSelect('o.id', 'orderId')
       .addSelect('o.totalAmount', 'totalAmount')
+      .addSelect('o.deliveryCost', 'deliveryCost')
       .addSelect(
         'SUM(oi.unitCost * oi.quantity)',
         'productCosts',
@@ -253,6 +254,7 @@ export class AdsService {
         adId: string;
         orderId: string;
         totalAmount: string;
+        deliveryCost: string;
         productCosts: string;
       }>();
 
@@ -263,7 +265,8 @@ export class AdsService {
 
       const orderProfitCents =
         this.toCents(row.totalAmount) -
-        this.toCents(row.productCosts);
+        this.toCents(row.productCosts) -
+        this.toCents(row.deliveryCost);
 
       const current = metrics.get(adId) ?? {
         deliveredOrdersCount: 0,

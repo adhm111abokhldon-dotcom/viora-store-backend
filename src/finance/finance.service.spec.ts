@@ -43,6 +43,7 @@ describe('FinanceService', () => {
       expect(result.productProfitCents).toBe(3000); // 51 - 17 - 4 = 30... wait
       // productSales - productCost - deliveryCost = 51 - 17 - 4 = 30 -> 3000 cents
       expect(result.productProfitCents).toBe(3000);
+      expect(result.profitBeforeAdvertisingCents).toBe(3500);
     });
 
     it('supports decimal sale prices', () => {
@@ -67,6 +68,76 @@ describe('FinanceService', () => {
       expect(result.productSalesCents).toBe(0);
       expect(result.productCostCents).toBe(600);
       expect(result.productProfitCents).toBe(-600);
+    });
+  });
+
+  describe('allocateOrderProducts', () => {
+    it('allocates delivery proportionally and reconciles customer delivery charges', () => {
+      const products = service.allocateOrderProducts(
+        [
+          {
+            productId: 1,
+            productName: 'Product A',
+            quantity: 2,
+            unitSalePrice: '15.00',
+            unitCost: '8.00',
+          },
+          {
+            productId: 2,
+            productName: 'Product B',
+            quantity: 1,
+            unitSalePrice: '15.00',
+            unitCost: '10.00',
+          },
+        ],
+        400,
+        500,
+      );
+
+      expect(products.map((product) => product.allocatedDeliveryCostCents)).toEqual([
+        267,
+        133,
+      ]);
+      expect(
+        products.reduce(
+          (total, product) => total + product.allocatedDeliveryChargedCents,
+          0,
+        ),
+      ).toBe(500);
+      expect(
+        products.reduce(
+          (total, product) => total + product.profitBeforeAdvertisingCents,
+          0,
+        ),
+      ).toBe(2000);
+    });
+
+    it('aggregates duplicate product lines and handles zero product revenue', () => {
+      const products = service.allocateOrderProducts(
+        [
+          {
+            productId: 1,
+            productName: 'Free item',
+            quantity: 1,
+            unitSalePrice: '0',
+            unitCost: '2.00',
+          },
+          {
+            productId: 1,
+            productName: 'Free item',
+            quantity: 2,
+            unitSalePrice: '0.00',
+            unitCost: '2.00',
+          },
+        ],
+        101,
+        0,
+      );
+
+      expect(products).toHaveLength(1);
+      expect(products[0].quantity).toBe(3);
+      expect(products[0].allocatedDeliveryCostCents).toBe(101);
+      expect(products[0].profitBeforeAdvertisingCents).toBe(-701);
     });
   });
 

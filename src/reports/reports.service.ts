@@ -1,76 +1,72 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import type { SelectQueryBuilder } from 'typeorm';
 
+import { Ad } from '../ads/entities/ad.entity.js';
+import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
+import { AllocatedOrderProduct, FinanceService, OrderProductInput } from '../finance/finance.service.js';
 import { Order } from '../orders/entities/order.entity.js';
-import { OrderItem } from '../orders/entities/order-item.entity.js';
-import { FinanceService } from '../finance/finance.service.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
+import { formatDateInTimeZone, ResolvedDateRange } from '../common/date-range.js';
 
-interface DatePreset {
-  label: string;
-  start: string | null;
-  end: string | null;
+interface ReportOrderRow {
+  orderId: number | string;
+  createdAt: Date | string;
+  status: OrderStatus;
+  deliveryCost: string;
+  deliveryCharged: string;
+  adId: number | string | null;
+  itemId: number | string | null;
+  productId: number | string | null;
+  productName: string | null;
+  quantity: number | string | null;
+  unitSalePrice: string | null;
+  unitCost: string | null;
 }
 
-function shiftDate(dateValue: string, days: number): string {
-  const date = new Date(`${dateValue.slice(0, 10)}T00:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() + days);
+interface ReportOrder {
+  id: number;
+  createdAt: Date;
+  date: string;
+  status: OrderStatus;
+  adId: number | null;
+  deliveryCost: string;
+  deliveryCharged: string;
+  items: OrderProductInput[];
+  products: AllocatedOrderProduct[];
+  productSalesCents: number;
+  productCostCents: number;
+  deliveryCostCents: number;
+  deliveryChargedCents: number;
+  productProfitCents: number;
+  profitBeforeAdvertisingCents: number;
+}
+
+interface ProductTotals {
+  productId: string;
+  productName: string;
+  unitsSold: number;
+  orderIds: Set<number>;
+  productRevenueCents: number;
+  productCostCents: number;
+  allocatedDeliveryCostCents: number;
+  allocatedDeliveryChargedCents: number;
+  allocatedAdvertisingSpendCents: number;
+}
+
+interface AdvertisingAllocations {
+  byOrder: Map<number, number>;
+  byProduct: Map<string, number>;
+  allocatedSpendCents: number;
+  unallocatedSpendCents: number;
+  totalSpendCents: number;
+  syncedSpendCents: number;
+}
+
+function nextCalendarDate(value: string): string {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
   return date.toISOString().slice(0, 10);
-}
-
-function getBeirutDate(date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Beirut',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
-  const values = Object.fromEntries(
-    parts.map(({ type, value }) => [type, value]),
-  );
-  return `${values.year}-${values.month}-${values.day}`;
-}
-
-function dateBoundary(value: string, exclusiveEnd = false): Date {
-  const dateOnly = value.slice(0, 10);
-  const date = new Date(`${dateOnly}T00:00:00.000Z`);
-
-  if (
-    value !== dateOnly ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) ||
-    Number.isNaN(date.getTime()) ||
-    date.toISOString().slice(0, 10) !== dateOnly
-  ) {
-    throw new BadRequestException('Dates must be valid ISO calendar dates');
-  }
-
-  if (exclusiveEnd) {
-    date.setUTCDate(date.getUTCDate() + 1);
-  }
-
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Beirut',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-  const values = Object.fromEntries(
-    parts.map(({ type, value }) => [type, Number(value)]),
-  );
-  const localTimeAsUtc = Date.UTC(
-    values.year,
-    values.month - 1,
-    values.day,
-    values.hour,
-    values.minute,
-    values.second,
-  );
-
-  return new Date(date.getTime() - (localTimeAsUtc - date.getTime()));
 }
 
 @Injectable()
@@ -80,108 +76,32 @@ export class ReportsService {
     private readonly financeService: FinanceService,
   ) {}
 
-  getDatePresets(range: string, from?: string, to?: string): DatePreset {
-    const today = getBeirutDate();
-    const currentMonthStart = `${today.slice(0, 7)}-01`;
-    const previousMonthEnd = shiftDate(currentMonthStart, -1);
-    const previousMonthStart = `${previousMonthEnd.slice(0, 7)}-01`;
-    const presets: Record<string, DatePreset> = {
-      today: {
-        label: 'Today',
-        start: today,
-        end: today,
-      },
-      yesterday: {
-        label: 'Yesterday',
-        start: shiftDate(today, -1),
-        end: shiftDate(today, -1),
-      },
-      'last-6-days': {
-        label: 'Last 6 days',
-        start: shiftDate(today, -5),
-        end: today,
-      },
-      'last-7-days': {
-        label: 'Last 7 days',
-        start: shiftDate(today, -6),
-        end: today,
-      },
-      'last-14-days': {
-        label: 'Last 14 days',
-        start: shiftDate(today, -13),
-        end: today,
-      },
-      'last-30-days': {
-        label: 'Last 30 days',
-        start: shiftDate(today, -29),
-        end: today,
-      },
-      thismonth: {
-        label: 'This month',
-        start: currentMonthStart,
-        end: today,
-      },
-      lastmonth: {
-        label: 'Last month',
-        start: previousMonthStart,
-        end: previousMonthEnd,
-      },
-      'all-time': {
-        label: 'All time',
-        start: null,
-        end: null,
-      },
-      custom: {
-        label: 'Custom range',
-        start: from ?? null,
-        end: to ?? null,
-      },
-    };
-
-    const preset = presets[range];
-    if (!preset) {
-      throw new BadRequestException(`Unsupported report range: ${range}`);
+  private applyRange(
+    query: SelectQueryBuilder<Order>,
+    range: ResolvedDateRange,
+    dateField: string,
+  ): SelectQueryBuilder<Order> {
+    if (range.fromInclusive) {
+      query.andWhere(`${dateField} >= :rangeStart`, {
+        rangeStart: range.fromInclusive,
+      });
     }
-
-    if (range === 'custom' && !from && !to) {
-      throw new BadRequestException(
-        'Custom date ranges require a from date, a to date, or both',
-      );
+    if (range.toExclusive) {
+      query.andWhere(`${dateField} < :rangeEnd`, {
+        rangeEnd: range.toExclusive,
+      });
     }
-
-    if (from) {
-      dateBoundary(from);
-    }
-    if (to) {
-      dateBoundary(to);
-    }
-    if (from && to && from > to) {
-      throw new BadRequestException('The start date must not be after the end date');
-    }
-
-    return preset;
+    return query;
   }
 
-  async getOrderStatusDistribution(
-    from?: string,
-    to?: string,
-  ) {
+  private async getOrderStatuses(range: ResolvedDateRange) {
     const query = this.dataSource
       .getRepository(Order)
       .createQueryBuilder('order')
       .select('order.status', 'status')
       .addSelect('COUNT(order.id)', 'count');
 
-    if (from) {
-      query.andWhere('order.createdAt >= :from', {
-        from: dateBoundary(from),
-      });
-    }
-    if (to) {
-      query.andWhere('order.createdAt < :to', {
-        to: dateBoundary(to, true),
-      });
-    }
+    this.applyRange(query, range, 'order.createdAt');
 
     const rows = await query
       .groupBy('order.status')
@@ -204,183 +124,556 @@ export class ReportsService {
     };
   }
 
-  async getDeliveryMetrics(
-    from?: string,
-    to?: string,
-  ) {
-    const repository = this.dataSource.getRepository(Order);
-    const allOrdersQuery = repository.createQueryBuilder('order');
-    const deliveredOrdersQuery = repository
+  private async getDeliveredOrders(
+    range: ResolvedDateRange,
+    adId?: number,
+  ): Promise<ReportOrder[]> {
+    const query = this.dataSource
+      .getRepository(Order)
       .createQueryBuilder('order')
-      .where('order.status = :status', { status: OrderStatus.DELIVERED });
+      .leftJoin('order.items', 'item')
+      .leftJoin('order.ad', 'ad')
+      .select('order.id', 'orderId')
+      .addSelect('order.createdAt', 'createdAt')
+      .addSelect('order.status', 'status')
+      .addSelect('order.deliveryCost', 'deliveryCost')
+      .addSelect('order.deliveryCharged', 'deliveryCharged')
+      .addSelect('ad.id', 'adId')
+      .addSelect('item.id', 'itemId')
+      .addSelect('item.productId', 'productId')
+      .addSelect('item.productName', 'productName')
+      .addSelect('item.quantity', 'quantity')
+      .addSelect('item.unitSalePrice', 'unitSalePrice')
+      .addSelect('item.unitCost', 'unitCost')
+      .where('order.status = :status', { status: OrderStatus.DELIVERED })
+      .orderBy('order.createdAt', 'ASC')
+      .addOrderBy('order.id', 'ASC')
+      .addOrderBy('item.id', 'ASC');
 
-    for (const query of [allOrdersQuery, deliveredOrdersQuery]) {
-      if (from) {
-        query.andWhere('order.createdAt >= :from', {
-          from: dateBoundary(from),
-        });
-      }
-      if (to) {
-        query.andWhere('order.createdAt < :to', {
-          to: dateBoundary(to, true),
-        });
-      }
+    this.applyRange(query, range, 'order.createdAt');
+    if (adId !== undefined) {
+      query.andWhere('ad.id = :adId', { adId });
     }
 
-    const [eligibleOrders, deliveredOrders] = await Promise.all([
-      allOrdersQuery.getCount(),
-      deliveredOrdersQuery
-        .select(['order.deliveryCost', 'order.deliveryCharged'])
-        .getMany(),
-    ]);
+    const rows = await query.getRawMany<ReportOrderRow>();
+    const grouped = new Map<number, ReportOrderRow[]>();
 
-    let deliveryCostCents = 0;
-    let deliveryChargedCents = 0;
-    for (const order of deliveredOrders) {
-      deliveryCostCents += this.financeService.toCents(order.deliveryCost);
-      deliveryChargedCents += this.financeService.toCents(
-        order.deliveryCharged,
+    for (const row of rows) {
+      const id = Number(row.orderId);
+      const orderRows = grouped.get(id) ?? [];
+      orderRows.push(row);
+      grouped.set(id, orderRows);
+    }
+
+    return Array.from(grouped.values()).map((orderRows) => {
+      const first = orderRows[0];
+      const items = orderRows
+        .filter((row) => row.itemId !== null && row.productId !== null)
+        .map((row) => ({
+          productId: Number(row.productId),
+          productName: row.productName ?? '',
+          quantity: Number(row.quantity),
+          unitSalePrice: row.unitSalePrice ?? '0',
+          unitCost: row.unitCost ?? '0',
+        }));
+      const deliveryCost = first.deliveryCost ?? '0';
+      const deliveryCharged = first.deliveryCharged ?? '0';
+      const deliveryCostCents = this.financeService.toCents(deliveryCost);
+      const deliveryChargedCents =
+        this.financeService.toCents(deliveryCharged);
+      const financials = this.financeService.calculateOrderFinancials(
+        items,
+        deliveryCharged,
+        deliveryCost,
       );
+      const products = this.financeService.allocateOrderProducts(
+        items,
+        deliveryCostCents,
+        deliveryChargedCents,
+      );
+      const createdAt = new Date(first.createdAt);
+
+      return {
+        id: Number(first.orderId),
+        createdAt,
+        date: formatDateInTimeZone(createdAt),
+        status: first.status,
+        adId: first.adId === null ? null : Number(first.adId),
+        deliveryCost,
+        deliveryCharged,
+        items,
+        products,
+        productSalesCents: financials.productSalesCents,
+        productCostCents: financials.productCostCents,
+        deliveryCostCents,
+        deliveryChargedCents,
+        productProfitCents: financials.productProfitCents,
+        profitBeforeAdvertisingCents:
+          financials.profitBeforeAdvertisingCents,
+      };
+    });
+  }
+
+  private async getAdvertisingExpenses(
+    range: ResolvedDateRange,
+    adId?: number,
+  ): Promise<AdvertisingExpense[]> {
+    const query = this.dataSource
+      .getRepository(AdvertisingExpense)
+      .createQueryBuilder('expense')
+      .orderBy('expense.date', 'ASC');
+
+    if (range.fromDate) {
+      query.andWhere('expense.date >= :fromDate', {
+        fromDate: range.fromDate,
+      });
+    }
+    if (range.toDate) {
+      query.andWhere('expense.date <= :toDate', { toDate: range.toDate });
+    }
+    if (adId !== undefined) {
+      query.andWhere('expense.adId = :adId', { adId });
+    }
+
+    return query.getMany();
+  }
+
+  private async getSyncedAdSpend(range: ResolvedDateRange) {
+    if (range.preset !== 'max') {
+      return new Map<number, number>();
+    }
+
+    const ads = await this.dataSource.getRepository(Ad).find({
+      select: { id: true, totalSpend: true },
+    });
+    return new Map(
+      ads.map((ad) => [ad.id, this.financeService.toCents(ad.totalSpend)]),
+    );
+  }
+
+  private async getAdvertisingAllocations(
+    range: ResolvedDateRange,
+    orders: ReportOrder[],
+    expenses: AdvertisingExpense[],
+  ): Promise<AdvertisingAllocations> {
+    const byOrder = new Map<number, number>();
+    const byProduct = new Map<string, number>();
+    let allocatedSpendCents = 0;
+    let unallocatedSpendCents = 0;
+    let totalSpendCents = 0;
+    let syncedSpendCents = 0;
+    const orderGroups = new Map<string, ReportOrder[]>();
+
+    for (const order of orders) {
+      if (order.adId === null) {
+        continue;
+      }
+      const key = `${order.adId}|${order.date}`;
+      const group = orderGroups.get(key) ?? [];
+      group.push(order);
+      orderGroups.set(key, group);
+    }
+
+    const expenseGroups = new Map<string, number>();
+    for (const expense of expenses) {
+      const key = `${expense.adId}|${expense.date}`;
+      const amount =
+        expenseGroups.get(key) ?? 0;
+      expenseGroups.set(
+        key,
+        amount + this.financeService.toCents(expense.amount),
+      );
+      totalSpendCents += this.financeService.toCents(expense.amount);
+    }
+
+    const addAllocation = (
+      spendCents: number,
+      eligibleOrders: ReportOrder[],
+    ) => {
+      const result = this.financeService.allocateAdvertisingSpend(
+        spendCents,
+        eligibleOrders.map((order) => ({
+          orderId: order.id,
+          productIds: order.products.map((product) => product.productId),
+        })),
+      );
+      allocatedSpendCents += spendCents - result.unallocatedCents;
+      unallocatedSpendCents += result.unallocatedCents;
+
+      for (const [orderId, cents] of result.allocationByOrder) {
+        byOrder.set(orderId, (byOrder.get(orderId) ?? 0) + cents);
+      }
+      for (const [productId, cents] of result.allocationByProduct) {
+        byProduct.set(productId, (byProduct.get(productId) ?? 0) + cents);
+      }
+    };
+
+    for (const [key, spendCents] of expenseGroups) {
+      const eligibleOrders = orderGroups.get(key) ?? [];
+      addAllocation(spendCents, eligibleOrders);
+    }
+
+    const syncedAdSpend = await this.getSyncedAdSpend(range);
+    for (const [adId, spendCents] of syncedAdSpend) {
+      syncedSpendCents += spendCents;
+      totalSpendCents += spendCents;
+      const eligibleOrders = orders.filter((order) => order.adId === adId);
+      addAllocation(spendCents, eligibleOrders);
     }
 
     return {
-      deliveredOrders: deliveredOrders.length,
+      byOrder,
+      byProduct,
+      allocatedSpendCents,
+      unallocatedSpendCents,
+      totalSpendCents,
+      syncedSpendCents,
+    };
+  }
+
+  private aggregateProducts(
+    orders: ReportOrder[],
+    allocations: AdvertisingAllocations,
+  ): ProductTotals[] {
+    const totals = new Map<string, ProductTotals>();
+
+    for (const order of orders) {
+      for (const product of order.products) {
+        const total = totals.get(product.productId) ?? {
+          productId: product.productId,
+          productName: product.productName,
+          unitsSold: 0,
+          orderIds: new Set<number>(),
+          productRevenueCents: 0,
+          productCostCents: 0,
+          allocatedDeliveryCostCents: 0,
+          allocatedDeliveryChargedCents: 0,
+          allocatedAdvertisingSpendCents: 0,
+        };
+        total.unitsSold += product.quantity;
+        total.orderIds.add(order.id);
+        total.productRevenueCents += product.productSalesCents;
+        total.productCostCents += product.productCostCents;
+        total.allocatedDeliveryCostCents +=
+          product.allocatedDeliveryCostCents;
+        total.allocatedDeliveryChargedCents +=
+          product.allocatedDeliveryChargedCents;
+        totals.set(product.productId, total);
+      }
+    }
+
+    for (const [productId, cents] of allocations.byProduct) {
+      const total = totals.get(productId);
+      if (total) {
+        total.allocatedAdvertisingSpendCents += cents;
+      }
+    }
+
+    return Array.from(totals.values()).map((total) => ({
+      ...total,
+      orderIds: total.orderIds,
+    }));
+  }
+
+  private formatProduct(product: ProductTotals) {
+    const productProfitCents =
+      product.productRevenueCents -
+      product.productCostCents -
+      product.allocatedDeliveryCostCents;
+    const profitBeforeAdvertisingCents =
+      productProfitCents + product.allocatedDeliveryChargedCents;
+
+    return {
+      productId: Number(product.productId),
+      productName: product.productName,
+      unitsSold: product.unitsSold,
+      orderCount: product.orderIds.size,
+      productRevenue: this.financeService.fromCents(
+        product.productRevenueCents,
+      ),
+      productCost: this.financeService.fromCents(product.productCostCents),
+      allocatedDeliveryCost: this.financeService.fromCents(
+        product.allocatedDeliveryCostCents,
+      ),
+      allocatedDeliveryCharged: this.financeService.fromCents(
+        product.allocatedDeliveryChargedCents,
+      ),
+      productProfit: this.financeService.fromCents(productProfitCents),
+      profitBeforeAdvertising: this.financeService.fromCents(
+        profitBeforeAdvertisingCents,
+      ),
+      allocatedAdvertisingSpend: this.financeService.fromCents(
+        product.allocatedAdvertisingSpendCents,
+      ),
+      netProfitAfterAdvertising: this.financeService.fromCents(
+        profitBeforeAdvertisingCents -
+          product.allocatedAdvertisingSpendCents,
+      ),
+    };
+  }
+
+  async getSummary(range: ResolvedDateRange) {
+    const [orderStatus, orders, expenses] = await Promise.all([
+      this.getOrderStatuses(range),
+      this.getDeliveredOrders(range),
+      this.getAdvertisingExpenses(range),
+    ]);
+    const allocations = await this.getAdvertisingAllocations(
+      range,
+      orders,
+      expenses,
+    );
+    const productSalesCents = orders.reduce(
+      (total, order) => total + order.productSalesCents,
+      0,
+    );
+    const productCostCents = orders.reduce(
+      (total, order) => total + order.productCostCents,
+      0,
+    );
+    const deliveryCostCents = orders.reduce(
+      (total, order) => total + order.deliveryCostCents,
+      0,
+    );
+    const deliveryChargedCents = orders.reduce(
+      (total, order) => total + order.deliveryChargedCents,
+      0,
+    );
+    const profitBeforeAdvertisingCents = orders.reduce(
+      (total, order) => total + order.profitBeforeAdvertisingCents,
+      0,
+    );
+    const products = this.aggregateProducts(orders, allocations);
+
+    return {
+      pending: orderStatus.pending,
+      delivered: orderStatus.delivered,
+      cancelled: orderStatus.cancelled,
+      total: orderStatus.total,
+      summary: {
+        totalOrders: orderStatus.total,
+        deliveredOrders: orderStatus.delivered,
+        pendingOrders: orderStatus.pending,
+        cancelledOrders: orderStatus.cancelled,
+        productRevenue: this.financeService.fromCents(productSalesCents),
+        productCost: this.financeService.fromCents(productCostCents),
+        actualDeliveryCost: this.financeService.fromCents(deliveryCostCents),
+        deliveryCharged: this.financeService.fromCents(deliveryChargedCents),
+        productProfit: this.financeService.fromCents(
+          productSalesCents - productCostCents - deliveryCostCents,
+        ),
+        profitBeforeAdvertising: this.financeService.fromCents(
+          profitBeforeAdvertisingCents,
+        ),
+        advertisingSpend: this.financeService.fromCents(
+          allocations.totalSpendCents,
+        ),
+        allocatedAdvertisingSpend: this.financeService.fromCents(
+          allocations.allocatedSpendCents,
+        ),
+        unallocatedAdvertisingSpend: this.financeService.fromCents(
+          allocations.unallocatedSpendCents,
+        ),
+        netProfitAfterAdvertising: this.financeService.fromCents(
+          profitBeforeAdvertisingCents - allocations.totalSpendCents,
+        ),
+        advertisingSpendCoverage:
+          range.preset === 'max'
+            ? 'synced ad totals plus dated expenses; synced spend has no daily breakdown'
+            : 'dated expenses only; synced ad totals cannot be filtered by date',
+      },
+      financials: {
+        productRevenue: this.financeService.fromCents(productSalesCents),
+        productCost: this.financeService.fromCents(productCostCents),
+        actualDeliveryCost: this.financeService.fromCents(deliveryCostCents),
+        deliveryCharged: this.financeService.fromCents(deliveryChargedCents),
+        profitBeforeAdvertising: this.financeService.fromCents(
+          profitBeforeAdvertisingCents,
+        ),
+        advertisingSpend: this.financeService.fromCents(
+          allocations.totalSpendCents,
+        ),
+        netProfitAfterAdvertising: this.financeService.fromCents(
+          profitBeforeAdvertisingCents - allocations.totalSpendCents,
+        ),
+      },
+      productCount: products.length,
+    };
+  }
+
+  async getOrderStatusDistribution(range: ResolvedDateRange) {
+    return this.getOrderStatuses(range);
+  }
+
+  async getDeliveryMetrics(range: ResolvedDateRange) {
+    const [statuses, orders] = await Promise.all([
+      this.getOrderStatuses(range),
+      this.getDeliveredOrders(range),
+    ]);
+    const deliveryCostCents = orders.reduce(
+      (total, order) => total + order.deliveryCostCents,
+      0,
+    );
+    const deliveryChargedCents = orders.reduce(
+      (total, order) => total + order.deliveryChargedCents,
+      0,
+    );
+
+    return {
+      deliveredOrders: statuses.delivered,
       totalDeliveryCost: this.financeService.fromCents(deliveryCostCents),
       totalDeliveryCharged: this.financeService.fromCents(
         deliveryChargedCents,
       ),
       deliveryRate:
-        eligibleOrders > 0
-          ? ((deliveredOrders.length / eligibleOrders) * 100).toFixed(2)
+        statuses.total > 0
+          ? ((statuses.delivered / statuses.total) * 100).toFixed(2)
           : '0.00',
     };
   }
 
-  async getTopProducts(
-    from?: string,
-    to?: string,
-    limit: number = 5,
+  async getProductPerformance(
+    range: ResolvedDateRange,
+    limit = 5,
   ) {
-    const query = this.dataSource
-      .getRepository(OrderItem)
-      .createQueryBuilder('item')
-      .innerJoin('item.order', 'order')
-      .select('item.productId', 'productId')
-      .addSelect('item.productName', 'productName')
-      .addSelect(
-        'SUM(item.quantity * item.unitSalePrice)',
-        'totalRevenue',
-      )
-      .addSelect('SUM(item.quantity * item.unitCost)', 'totalCost')
-      .where('order.status = :status', { status: OrderStatus.DELIVERED });
-
-    if (from) {
-      query.andWhere('order.createdAt >= :from', {
-        from: dateBoundary(from),
-      });
-    }
-    if (to) {
-      query.andWhere('order.createdAt < :to', {
-        to: dateBoundary(to, true),
-      });
-    }
-
-    const products = await query
-      .groupBy('item.productId')
-      .addGroupBy('item.productName')
-      .orderBy('SUM(item.quantity * item.unitSalePrice)', 'DESC')
-      .limit(Math.max(1, Math.min(100, Math.trunc(limit))))
-      .getRawMany<{
-        productId: number;
-        productName: string;
-        totalRevenue: string;
-        totalCost: string;
-      }>();
-
-    return products.map((product) => {
-      const revenueCents = this.financeService.toCents(product.totalRevenue);
-      const costCents = this.financeService.toCents(product.totalCost);
-
-      return {
-        productId: product.productId,
-        productName: product.productName,
-        revenue: this.financeService.fromCents(revenueCents),
-        cost: this.financeService.fromCents(costCents),
-        profit: this.financeService.fromCents(revenueCents - costCents),
-      };
-    });
-  }
-
-  async getSalesByDay(
-    from?: string,
-    to?: string,
-  ) {
-    const orderQuery = this.dataSource
-      .getRepository(Order)
-      .createQueryBuilder('order')
-      .select('DATE(order.createdAt)', 'date')
-      .addSelect('SUM(order.totalAmount)', 'totalAmount')
-      .addSelect('SUM(order.deliveryCost)', 'deliveryCost')
-      .addSelect('SUM(order.deliveryCharged)', 'deliveryCharged')
-      .where('order.status = :status', { status: OrderStatus.DELIVERED });
-    const itemQuery = this.dataSource
-      .getRepository(OrderItem)
-      .createQueryBuilder('item')
-      .innerJoin('item.order', 'order')
-      .select('DATE(order.createdAt)', 'date')
-      .addSelect('SUM(item.quantity * item.unitCost)', 'productCost')
-      .where('order.status = :status', { status: OrderStatus.DELIVERED });
-
-    for (const query of [orderQuery, itemQuery]) {
-      if (from) {
-        query.andWhere('order.createdAt >= :from', {
-          from: dateBoundary(from),
-        });
-      }
-      if (to) {
-        query.andWhere('order.createdAt < :to', {
-          to: dateBoundary(to, true),
-        });
-      }
-    }
-
-    const [orders, costs] = await Promise.all([
-      orderQuery.groupBy('DATE(order.createdAt)').orderBy('date', 'ASC')
-        .getRawMany<{
-          date: string;
-          totalAmount: string;
-          deliveryCost: string;
-          deliveryCharged: string;
-        }>(),
-      itemQuery.groupBy('DATE(order.createdAt)')
-        .getRawMany<{ date: string; productCost: string }>(),
+    const [orders, expenses] = await Promise.all([
+      this.getDeliveredOrders(range),
+      this.getAdvertisingExpenses(range),
     ]);
-    const costByDate = new Map(
-      costs.map((row) => [
-        row.date,
-        this.financeService.toCents(row.productCost),
-      ]),
+    const allocations = await this.getAdvertisingAllocations(
+      range,
+      orders,
+      expenses,
     );
+    const products = this.aggregateProducts(orders, allocations).map((product) =>
+      this.formatProduct(product),
+    );
+    const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
 
-    return orders.map((order) => {
-      const totalAmountCents = this.financeService.toCents(order.totalAmount);
-      const deliveryCostCents = this.financeService.toCents(
-        order.deliveryCost,
-      );
-      const productCostCents = costByDate.get(order.date) ?? 0;
-
-      return {
-        date: order.date,
-        sales: this.financeService.fromCents(totalAmountCents),
-        deliveryCost: this.financeService.fromCents(deliveryCostCents),
-        deliveryCharged: this.financeService.fromCents(
-          this.financeService.toCents(order.deliveryCharged),
-        ),
-        netProfit: this.financeService.fromCents(
-          totalAmountCents - productCostCents - deliveryCostCents,
-        ),
-      };
-    });
+    return {
+      byUnits: [...products]
+        .sort(
+          (left, right) =>
+            right.unitsSold - left.unitsSold ||
+            right.orderCount - left.orderCount,
+        )
+        .slice(0, safeLimit),
+      byRevenue: [...products]
+        .sort(
+          (left, right) =>
+            Number(right.productRevenue) - Number(left.productRevenue),
+        )
+        .slice(0, safeLimit),
+      byProfit: [...products]
+        .sort(
+          (left, right) =>
+            Number(right.profitBeforeAdvertising) -
+            Number(left.profitBeforeAdvertising),
+        )
+        .slice(0, safeLimit),
+      advertisingSpendCoverage:
+        range.preset === 'max'
+          ? 'synced ad totals plus dated expenses; synced spend has no daily breakdown'
+          : 'dated expenses only; synced ad totals cannot be filtered by date',
+    };
   }
 
+  async getTopProducts(range: ResolvedDateRange, limit = 5) {
+    const productPerformance = await this.getProductPerformance(range, limit);
+    return productPerformance.byRevenue.map((product) => ({
+      productId: product.productId,
+      productName: product.productName,
+      unitsSold: product.unitsSold,
+      orderCount: product.orderCount,
+      revenue: product.productRevenue,
+      cost: product.productCost,
+      allocatedDeliveryCost: product.allocatedDeliveryCost,
+      allocatedAdvertisingSpend: product.allocatedAdvertisingSpend,
+      profit: product.profitBeforeAdvertising,
+      netProfitAfterAdvertising: product.netProfitAfterAdvertising,
+    }));
+  }
+
+  async getSalesByDay(range: ResolvedDateRange) {
+    const [orders, expenses] = await Promise.all([
+      this.getDeliveredOrders(range),
+      this.getAdvertisingExpenses(range),
+    ]);
+    const daily = new Map<
+      string,
+      {
+        productRevenueCents: number;
+        deliveryChargedCents: number;
+        productCostCents: number;
+        deliveryCostCents: number;
+        profitBeforeAdvertisingCents: number;
+        advertisingSpendCents: number;
+      }
+    >();
+    const getDay = (date: string) => {
+      const day = daily.get(date) ?? {
+        productRevenueCents: 0,
+        deliveryChargedCents: 0,
+        productCostCents: 0,
+        deliveryCostCents: 0,
+        profitBeforeAdvertisingCents: 0,
+        advertisingSpendCents: 0,
+      };
+      daily.set(date, day);
+      return day;
+    };
+
+    for (const order of orders) {
+      const day = getDay(order.date);
+      day.productRevenueCents += order.productSalesCents;
+      day.deliveryChargedCents += order.deliveryChargedCents;
+      day.productCostCents += order.productCostCents;
+      day.deliveryCostCents += order.deliveryCostCents;
+      day.profitBeforeAdvertisingCents +=
+        order.profitBeforeAdvertisingCents;
+    }
+
+    for (const expense of expenses) {
+      const day = getDay(expense.date);
+      day.advertisingSpendCents += this.financeService.toCents(expense.amount);
+    }
+
+    if (range.fromDate && range.toDate) {
+      let date = range.fromDate;
+      while (date <= range.toDate) {
+        getDay(date);
+        date = nextCalendarDate(date);
+      }
+    }
+
+    return Array.from(daily.entries())
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([date, day]) => {
+        const totalRevenueCents =
+          day.productRevenueCents + day.deliveryChargedCents;
+
+        return {
+          date,
+          sales: this.financeService.fromCents(totalRevenueCents),
+          productRevenue: this.financeService.fromCents(
+            day.productRevenueCents,
+          ),
+          deliveryCharged: this.financeService.fromCents(
+            day.deliveryChargedCents,
+          ),
+          productCost: this.financeService.fromCents(day.productCostCents),
+          deliveryCost: this.financeService.fromCents(day.deliveryCostCents),
+          profitBeforeAdvertising: this.financeService.fromCents(
+            day.profitBeforeAdvertisingCents,
+          ),
+          advertisingSpend: this.financeService.fromCents(
+            day.advertisingSpendCents,
+          ),
+          netProfitAfterAdvertising: this.financeService.fromCents(
+            day.profitBeforeAdvertisingCents -
+              day.advertisingSpendCents,
+          ),
+        };
+      });
+  }
 }
