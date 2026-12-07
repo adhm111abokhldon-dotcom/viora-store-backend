@@ -8,7 +8,7 @@ describe('AdsController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AdsController],
-      providers: [AdsService],
+      providers: [{ provide: AdsService, useValue: {} }],
     }).compile();
 
     controller = module.get<AdsController>(AdsController);

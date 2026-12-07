@@ -1,4 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
+import { DataSource } from 'typeorm';
 import { AdsService } from './ads.service.js';
 
 describe('AdsService', () => {
@@ -6,7 +8,11 @@ describe('AdsService', () => {
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      providers: [AdsService],
+      providers: [
+        AdsService,
+        { provide: DataSource, useValue: {} },
+        { provide: ConfigService, useValue: {} },
+      ],
     }).compile();
 
     service = module.get<AdsService>(AdsService);

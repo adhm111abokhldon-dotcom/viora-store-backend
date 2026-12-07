@@ -8,8 +8,8 @@ import {
   ValidateNested,
   IsOptional,
   Min,
-  IsEnum,
   MaxLength,
+  IsEnum,
   IsBoolean,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -24,8 +24,8 @@ class UpdateOrderItemDto {
   @Min(1)
   quantity: number;
 
-  @IsInt()
-  @Min(1)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
   unitSalePrice: number;
 }
 
@@ -56,6 +56,11 @@ export class UpdateOrderDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   deliveryCost?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  deliveryCharged?: number;
 
   @IsOptional()
   @IsInt()

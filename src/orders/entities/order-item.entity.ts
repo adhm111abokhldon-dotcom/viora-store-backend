@@ -4,7 +4,6 @@ import {
   Column,
   ManyToOne,
   JoinColumn,
-  
 } from 'typeorm';
 import type { Relation } from 'typeorm';
 
@@ -21,6 +20,9 @@ export class OrderItem {
   })
   @JoinColumn({ name: 'orderId' })
   order: Relation<Order>;
+
+  @Column()
+  productId: number;
 
   @ManyToOne(() => Product, {
     nullable: true,
@@ -49,6 +51,7 @@ export class OrderItem {
     default: 0,
   })
   allocatedProfit: string;
-  @Column({type: 'numeric',precision: 10, scale: 2})
-  unitSalePrice:string
+
+  @Column({ type: 'numeric', precision: 10, scale: 2 })
+  unitSalePrice: string;
 }

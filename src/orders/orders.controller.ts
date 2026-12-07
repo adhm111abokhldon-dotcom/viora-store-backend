@@ -13,7 +13,6 @@ import { OrdersService } from './orders.service.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { UpdateOrderDto } from './dto/update-order.dto.js';
 import { FindOrdersDto } from './dto/find-orders.dto.js';
-import { OrderStatus } from './enums/order-status.enum.js';
 
 @Controller('orders')
 export class OrdersController {
@@ -41,17 +40,14 @@ export class OrdersController {
   ) {
     return this.ordersService.update(id, updateOrderDto);
   }
-@Patch(':id/confirm')
-confirm(@Param('id', ParseIntPipe) id: number) {
-  return this.ordersService.update(id, {
-    status: OrderStatus.CONFIRMED,
-  });
-}
 
-@Patch(':id/cancel')
-cancel(@Param('id', ParseIntPipe) id: number) {
-  return this.ordersService.update(id, {
-    status: OrderStatus.CANCELLED,
-  });
-}
+  @Patch(':id/deliver')
+  deliver(@Param('id', ParseIntPipe) id: number) {
+    return this.ordersService.deliver(id);
+  }
+
+  @Patch(':id/cancel')
+  cancel(@Param('id', ParseIntPipe) id: number) {
+    return this.ordersService.cancel(id);
+  }
 }

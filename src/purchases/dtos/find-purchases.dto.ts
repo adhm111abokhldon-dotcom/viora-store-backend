@@ -6,6 +6,7 @@ import {
   Max,
   MaxLength,
   Min,
+  IsDateString,
 } from 'class-validator';
 
 export class FindPurchasesDto {
@@ -29,4 +30,26 @@ export class FindPurchasesDto {
   @IsString()
   @MaxLength(150)
   search?: string;
+
+  @IsOptional()
+  @IsDateString()
+  from?: string;
+
+  @IsOptional()
+  @IsDateString()
+  to?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(150)
+  supplier?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  productId?: number;
 }

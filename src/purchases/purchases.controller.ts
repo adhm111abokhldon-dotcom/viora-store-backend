@@ -1,57 +1,31 @@
 import {
-  BadRequestException,
-  Body,
   Controller,
   Get,
-  Param,
-  ParseIntPipe,
   Post,
+  Body,
+  Param,
   Query,
+  Delete,
+  BadRequestException,
   UploadedFile,
-  UseInterceptors,
+  Patch,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
 
 import { PurchasesService } from './purchases.service.js';
 import { CreatePurchaseDto } from './dtos/create-purchase.dto.js';
 import { FindPurchasesDto } from './dtos/find-purchases.dto.js';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 @Controller('purchases')
 export class PurchasesController {
   constructor(private readonly purchasesService: PurchasesService) {}
 
   @Post()
-  @UseInterceptors(
-    FileInterceptor('invoice', {
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-      fileFilter: (_req, file, callback) => {
-        const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-
-        if (!allowedTypes.includes(file.mimetype)) {
-          return callback(
-            new BadRequestException(
-              'Only JPEG, PNG and WebP images are allowed.',
-            ),
-            false,
-          );
-        }
-
-        callback(null, true);
-      },
-    }),
-  )
-  async create(
+ async create(
     @Body('data') data: string,
     @UploadedFile() invoice?: Express.Multer.File,
   ) {
-    if (!data) {
-      throw new BadRequestException('Purchase data is required.');
-    }
-
     let parsedData: unknown;
 
     try {
@@ -74,13 +48,27 @@ export class PurchasesController {
 
     return this.purchasesService.create(dto, invoice);
   }
+
   @Get()
-  findAll(@Query() dto: FindPurchasesDto) {
-    return this.purchasesService.findAll(dto);
+  findAll(@Query() query: FindPurchasesDto) {
+    return this.purchasesService.findAll(query);
   }
 
   @Get(':id')
-  findOne(@Param('purchaseNumber',ParseIntPipe) id: number) {
+  findOne(@Param('id') id: number) {
     return this.purchasesService.findOne(id);
+  }
+
+  @Patch(':id')
+  async update(
+    @Param('id') id: number,
+    @Body() dto: CreatePurchaseDto,
+  ) {
+    return this.purchasesService.edit(id, dto);
+  }
+
+  @Delete(':id')
+  async remove(@Param('id') id: number) {
+    return this.purchasesService.delete(id);
   }
 }

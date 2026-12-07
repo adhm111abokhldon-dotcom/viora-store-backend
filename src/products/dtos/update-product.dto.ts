@@ -3,7 +3,6 @@ import {
   IsNumber,
   IsOptional,
   IsString,
-  IsPositive,
   MaxLength,
   Min,
 } from 'class-validator';

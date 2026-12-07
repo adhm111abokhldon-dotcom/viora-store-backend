@@ -1,11 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { join } from 'path';
 
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
-import { ProductsController } from './products/products.controller.js';
-import { ProductsService } from './products/products.service.js';
 import { ProductsModule } from './products/products.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 
@@ -13,16 +12,16 @@ import { AdsModule } from './ads/ads.module.js';
 import { PurchasesModule } from './purchases/purchases.module.js';
 import { CloudinaryModule } from './cloudinary/cloudinary.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
+import { FinanceModule } from './finance/finance.module.js';
+import { ReportsModule } from './reports/reports.module.js';
+import { AdvertisingExpensesModule } from './advertising-expenses/advertising-expenses.module.js';
 
 @Module({
   imports: [
-    ProductsModule,
-    // Loads environment variables from .env
     ConfigModule.forRoot({
       isGlobal: true,
     }),
 
-    // Connects TypeORM to PostgreSQL
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -39,16 +38,22 @@ import { InventoryModule } from './inventory/inventory.module.js';
         autoLoadEntities: true,
 
         synchronize: true,
+        migrationsRun: true,
+        migrations: [
+          join(import.meta.dirname, 'database', 'migrations', '*.ts'),
+        ],
       }),
     }),
 
+    ProductsModule,
     OrdersModule,
     AdsModule,
     PurchasesModule,
-    OrdersModule,
-    ProductsModule,
     InventoryModule,
     CloudinaryModule,
+    FinanceModule,
+    ReportsModule,
+    AdvertisingExpensesModule,
   ],
 
   controllers: [AppController],

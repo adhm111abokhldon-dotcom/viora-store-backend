@@ -4,7 +4,6 @@ import {
   Controller,
   Get,
   Param,
-  ParseIntPipe,
   Patch,
   Query,
   UploadedFiles,
@@ -14,8 +13,6 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 
 import { ProductsService } from './products.service.js';
-import { UpdateProductDto } from './dtos/update-product.dto.js';
-import { ImageChanges } from './product-images.service.js';
 import { plainToInstance } from 'class-transformer';
 import { ProductUpdateRequestDto } from './dtos/product-update-request.dto.js';
 import { validate } from 'class-validator';

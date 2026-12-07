@@ -5,7 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary } from 'cloudinary';
 import { UploadApiResponse } from 'cloudinary';
-import type {Multer} from 'multer'
+import type {} from 'multer';
 
 @Injectable()
 export class CloudinaryService {

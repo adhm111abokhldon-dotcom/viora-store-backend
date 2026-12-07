@@ -20,8 +20,9 @@ class CreateOrderItemDto {
   @IsInt()
   @Min(1)
   quantity: number;
-  @IsInt()
-  @Min(1)
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
   unitSalePrice: number;
 }
 
@@ -35,6 +36,7 @@ export class CreateOrderDto {
   @IsNotEmpty()
   @MaxLength(30)
   phone: string;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(10)
@@ -48,6 +50,11 @@ export class CreateOrderDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   deliveryCost?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  deliveryCharged?: number;
 
   @IsOptional()
   @IsInt()

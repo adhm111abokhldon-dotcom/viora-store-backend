@@ -39,15 +39,22 @@ export class Purchase {
   @Column({ type: 'text', nullable: true })
   invoiceImageUrl: string | null;
 
-  @Column({ type: 'varchar', length: 255, nullable: true })
+  @Column({ type: 'text', nullable: true })
   invoicePublicId: string | null;
+
+  /**
+   * Optional supplier reference number for search.
+   */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  referenceNumber: string | null;
+
+  @Column({ type: 'varchar', unique: true, length: 30, nullable: true })
+  purchaseNumber: string | null;
 
   @OneToMany(() => PurchaseItem, (item) => item.purchase, {
     cascade: true,
   })
   items: PurchaseItem[];
-  @Column({type: 'varchar', unique: true, length: 30, nullable: true })
-  purchaseNumber: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

@@ -57,11 +57,30 @@ export class Order {
   })
   deliveryCost: string;
 
+  /**
+   * Delivery amount charged to the customer.
+   * Never mixed into Product Sales or Product Profit.
+   */
+  @Column({
+    type: 'numeric',
+    precision: 10,
+    scale: 2,
+    default: 0,
+  })
+  deliveryCharged: string;
+
   @Column({ default: false })
   isPaymentReceived: boolean;
 
   @Column({ type: 'timestamp', nullable: true })
   confirmedAt: Date | null;
+
+  /**
+   * Delivery timestamp. Set once when the order transitions to Delivered.
+   * Used for realized sales/profit reporting.
+   */
+  @Column({ type: 'timestamp', nullable: true })
+  deliveredAt: Date | null;
 
   @ManyToOne(() => Ad, (ad) => ad.orders, {
     nullable: true,

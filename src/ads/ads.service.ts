@@ -15,6 +15,7 @@ import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
 import { AdStatus } from './enums/ad-status.enum.js';
 
+
 interface WindsorAdRow {
   ad_id: string;
   ad_name: string;
@@ -29,7 +30,7 @@ interface WindsorAdRow {
 }
 
 interface AdProfitMetric {
-  confirmedOrdersCount: number;
+  deliveredOrdersCount: number;
   ordersProfitCents: number;
 }
 
@@ -243,7 +244,7 @@ export class AdsService {
         'productCosts',
       )
       .where('o.status = :status', {
-        status: OrderStatus.CONFIRMED,
+        status: OrderStatus.DELIVERED,
       })
       .groupBy('a.id')
       .addGroupBy('o.id')
@@ -265,11 +266,11 @@ export class AdsService {
         this.toCents(row.productCosts);
 
       const current = metrics.get(adId) ?? {
-        confirmedOrdersCount: 0,
+        deliveredOrdersCount: 0,
         ordersProfitCents: 0,
       };
 
-      current.confirmedOrdersCount += 1;
+      current.deliveredOrdersCount += 1;
       current.ordersProfitCents += orderProfitCents;
 
       metrics.set(adId, current);
@@ -283,22 +284,21 @@ export class AdsService {
     metrics: Map<number, AdProfitMetric>,
   ) {
     const metric = metrics.get(ad.id) ?? {
-      confirmedOrdersCount: 0,
+      deliveredOrdersCount: 0,
       ordersProfitCents: 0,
     };
 
     const spendCents = this.toCents(ad.totalSpend);
 
-    return {
-      ...ad,
-      confirmedOrdersCount: metric.confirmedOrdersCount,
+    return Object.assign(new Ad(), ad, {
+      deliveredOrdersCount: metric.deliveredOrdersCount,
       ordersProfit: this.fromCents(
         metric.ordersProfitCents,
       ),
       netProfit: this.fromCents(
         metric.ordersProfitCents - spendCents,
       ),
-    };
+    });
   }
 
   // GET ALL ADS
