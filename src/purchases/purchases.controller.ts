@@ -4,12 +4,15 @@ import {
   Post,
   Body,
   Param,
+  ParseIntPipe,
   Query,
   Delete,
   BadRequestException,
   UploadedFile,
   Patch,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 
 import { PurchasesService } from './purchases.service.js';
 import { CreatePurchaseDto } from './dtos/create-purchase.dto.js';
@@ -22,7 +25,27 @@ export class PurchasesController {
   constructor(private readonly purchasesService: PurchasesService) {}
 
   @Post()
- async create(
+  @UseInterceptors(
+    FileInterceptor('invoice', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+      fileFilter: (_request, file, callback) => {
+        if (
+          !['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)
+        ) {
+          callback(
+            new BadRequestException(
+              'Only JPG, PNG and WEBP invoice images are allowed',
+            ),
+            false,
+          );
+          return;
+        }
+
+        callback(null, true);
+      },
+    }),
+  )
+  async create(
     @Body('data') data: string,
     @UploadedFile() invoice?: Express.Multer.File,
   ) {
@@ -55,20 +78,20 @@ export class PurchasesController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: number) {
+  findOne(@Param('id', ParseIntPipe) id: number) {
     return this.purchasesService.findOne(id);
   }
 
   @Patch(':id')
   async update(
-    @Param('id') id: number,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreatePurchaseDto,
   ) {
     return this.purchasesService.edit(id, dto);
   }
 
   @Delete(':id')
-  async remove(@Param('id') id: number) {
+  async remove(@Param('id', ParseIntPipe) id: number) {
     return this.purchasesService.delete(id);
   }
 }

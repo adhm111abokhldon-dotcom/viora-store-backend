@@ -15,6 +15,7 @@ import { InventoryModule } from './inventory/inventory.module.js';
 import { FinanceModule } from './finance/finance.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { AdvertisingExpensesModule } from './advertising-expenses/advertising-expenses.module.js';
+import { AdvertisingPerformanceModule } from './advertising-performance/advertising-performance.module.js';
 
 @Module({
   imports: [
@@ -40,7 +41,7 @@ import { AdvertisingExpensesModule } from './advertising-expenses/advertising-ex
         synchronize: true,
         migrationsRun: true,
         migrations: [
-          join(import.meta.dirname, 'database', 'migrations', '*.ts'),
+          join(import.meta.dirname, 'database', 'migrations', '*.{js,ts}'),
         ],
       }),
     }),
@@ -54,6 +55,7 @@ import { AdvertisingExpensesModule } from './advertising-expenses/advertising-ex
     FinanceModule,
     ReportsModule,
     AdvertisingExpensesModule,
+    AdvertisingPerformanceModule,
   ],
 
   controllers: [AppController],

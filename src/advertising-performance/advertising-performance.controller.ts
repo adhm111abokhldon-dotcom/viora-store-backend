@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseIntPipe,
   Query,
 } from '@nestjs/common';
 
@@ -15,9 +16,9 @@ export class AdvertisingPerformanceController {
 
   @Get(':adId')
   async getDailyPerformance(
-    @Param('adId') adId: number,
-    @Query('from') from: string,
-    @Query('to') to: string,
+    @Param('adId', ParseIntPipe) adId: number,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
     return this.advertisingPerformanceService.getDailyPerformance(
       adId,
@@ -28,8 +29,8 @@ export class AdvertisingPerformanceController {
 
   @Get()
   async getAllAdsPerformance(
-    @Query('from') from: string,
-    @Query('to') to: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
     return this.advertisingPerformanceService.getAllAdsPerformance(from, to);
   }

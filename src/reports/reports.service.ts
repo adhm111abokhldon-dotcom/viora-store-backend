@@ -1,25 +1,76 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderItem } from '../orders/entities/order-item.entity.js';
-import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { FinanceService } from '../finance/finance.service.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
 
-function getBeirutMidnight(dateStr: string): Date {
-  const date = new Date(dateStr);
-  const beirutStr = new Date(
-    date.toLocaleString('en-US', { timeZone: 'Asia/Beirut' }),
-  ).toISOString();
-  const offsetMs = new Date(beirutStr).getTime() - new Date(dateStr).getTime();
-  const midnight = new Date(new Date(dateStr).getTime() + offsetMs);
-  midnight.setUTCHours(0, 0, 0, 0);
-  return midnight;
+interface DatePreset {
+  label: string;
+  start: string | null;
+  end: string | null;
 }
 
-function formatDate(date: Date): string {
-  return date.toISOString().split('T')[0];
+function shiftDate(dateValue: string, days: number): string {
+  const date = new Date(`${dateValue.slice(0, 10)}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function getBeirutDate(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Beirut',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const values = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value]),
+  );
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function dateBoundary(value: string, exclusiveEnd = false): Date {
+  const dateOnly = value.slice(0, 10);
+  const date = new Date(`${dateOnly}T00:00:00.000Z`);
+
+  if (
+    value !== dateOnly ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) ||
+    Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== dateOnly
+  ) {
+    throw new BadRequestException('Dates must be valid ISO calendar dates');
+  }
+
+  if (exclusiveEnd) {
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Beirut',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const values = Object.fromEntries(
+    parts.map(({ type, value }) => [type, Number(value)]),
+  );
+  const localTimeAsUtc = Date.UTC(
+    values.year,
+    values.month - 1,
+    values.day,
+    values.hour,
+    values.minute,
+    values.second,
+  );
+
+  return new Date(date.getTime() - (localTimeAsUtc - date.getTime()));
 }
 
 @Injectable()
@@ -29,54 +80,51 @@ export class ReportsService {
     private readonly financeService: FinanceService,
   ) {}
 
-  getDatePresets(range: string, from?: string, to?: string) {
-    const beirutNow = new Date(
-      new Date().toLocaleString('en-US', { timeZone: 'Asia/Beirut' }),
-    );
-    const presets: any = {
+  getDatePresets(range: string, from?: string, to?: string): DatePreset {
+    const today = getBeirutDate();
+    const currentMonthStart = `${today.slice(0, 7)}-01`;
+    const previousMonthEnd = shiftDate(currentMonthStart, -1);
+    const previousMonthStart = `${previousMonthEnd.slice(0, 7)}-01`;
+    const presets: Record<string, DatePreset> = {
       today: {
         label: 'Today',
-        start: getBeirutMidnight(formatDate(beirutNow)),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() + 24 * 60 * 60 * 1000),
+        start: today,
+        end: today,
       },
       yesterday: {
         label: 'Yesterday',
-        start: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() - 24 * 60 * 60 * 1000),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime()),
+        start: shiftDate(today, -1),
+        end: shiftDate(today, -1),
       },
       'last-6-days': {
         label: 'Last 6 days',
-        start: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() - 5 * 24 * 60 * 60 * 1000),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime()),
+        start: shiftDate(today, -5),
+        end: today,
       },
       'last-7-days': {
         label: 'Last 7 days',
-        start: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() - 6 * 24 * 60 * 60 * 1000),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime()),
+        start: shiftDate(today, -6),
+        end: today,
       },
       'last-14-days': {
         label: 'Last 14 days',
-        start: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() - 13 * 24 * 60 * 60 * 1000),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime()),
+        start: shiftDate(today, -13),
+        end: today,
       },
       'last-30-days': {
         label: 'Last 30 days',
-        start: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime() - 29 * 24 * 60 * 60 * 1000),
-        end: new Date(getBeirutMidnight(formatDate(beirutNow)).getTime()),
+        start: shiftDate(today, -29),
+        end: today,
       },
       thismonth: {
         label: 'This month',
-        start: new Date(beirutNow.getFullYear(), beirutNow.getMonth(), 1),
-        end: new Date(beirutNow.getFullYear(), beirutNow.getMonth() + 1, 1),
+        start: currentMonthStart,
+        end: today,
       },
       lastmonth: {
         label: 'Last month',
-        start: beirutNow.getMonth() === 0
-          ? new Date(beirutNow.getFullYear(), 11, 1)
-          : new Date(beirutNow.getFullYear(), beirutNow.getMonth() - 1, 1),
-        end: beirutNow.getMonth() === 0
-          ? new Date(beirutNow.getFullYear(), 12, 1)
-          : new Date(beirutNow.getFullYear(), beirutNow.getMonth(), 1),
+        start: previousMonthStart,
+        end: previousMonthEnd,
       },
       'all-time': {
         label: 'All time',
@@ -85,121 +133,127 @@ export class ReportsService {
       },
       custom: {
         label: 'Custom range',
-        start: from ? getBeirutMidnight(from) : null,
-        end: to ? getBeirutMidnight(to) : null,
+        start: from ?? null,
+        end: to ?? null,
       },
     };
 
-    return presets[range] || presets.custom;
+    const preset = presets[range];
+    if (!preset) {
+      throw new BadRequestException(`Unsupported report range: ${range}`);
+    }
+
+    if (range === 'custom' && !from && !to) {
+      throw new BadRequestException(
+        'Custom date ranges require a from date, a to date, or both',
+      );
+    }
+
+    if (from) {
+      dateBoundary(from);
+    }
+    if (to) {
+      dateBoundary(to);
+    }
+    if (from && to && from > to) {
+      throw new BadRequestException('The start date must not be after the end date');
+    }
+
+    return preset;
   }
 
   async getOrderStatusDistribution(
     from?: string,
     to?: string,
   ) {
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
+    const query = this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('order')
+      .select('order.status', 'status')
+      .addSelect('COUNT(order.id)', 'count');
 
-    try {
-      const where: any = {};
-      if (from) where.createdAt = { ...where.createdAt, $gte: from };
-      if (to) where.createdAt = { ...where.createdAt, $lte: to };
-
-      const distribution = await this.dataSource.getRepository(Order).find({
-        where,
-        select: { status: true },
+    if (from) {
+      query.andWhere('order.createdAt >= :from', {
+        from: dateBoundary(from),
       });
-
-      const statusCounts: Record<string, number> = {
-        pending: 0,
-        delivered: 0,
-        cancelled: 0,
-      };
-
-      distribution.forEach((order) => {
-        if (order.status === 'pending') statusCounts.pending++;
-        if (order.status === 'delivered') statusCounts.delivered++;
-        if (order.status === 'cancelled') statusCounts.cancelled++;
-      });
-
-      await queryRunner.release();
-
-      return {
-        pending: statusCounts.pending,
-        delivered: statusCounts.delivered,
-        cancelled: statusCounts.cancelled,
-        total: distribution.length,
-      };
-    } catch (error) {
-      await queryRunner.release();
-      throw error;
     }
+    if (to) {
+      query.andWhere('order.createdAt < :to', {
+        to: dateBoundary(to, true),
+      });
+    }
+
+    const rows = await query
+      .groupBy('order.status')
+      .getRawMany<{ status: OrderStatus; count: string }>();
+    const counts: Record<OrderStatus, number> = {
+      [OrderStatus.PENDING]: 0,
+      [OrderStatus.DELIVERED]: 0,
+      [OrderStatus.CANCELLED]: 0,
+    };
+
+    for (const row of rows) {
+      counts[row.status] = Number(row.count);
+    }
+
+    return {
+      pending: counts[OrderStatus.PENDING],
+      delivered: counts[OrderStatus.DELIVERED],
+      cancelled: counts[OrderStatus.CANCELLED],
+      total: Object.values(counts).reduce((sum, count) => sum + count, 0),
+    };
   }
 
   async getDeliveryMetrics(
     from?: string,
     to?: string,
   ) {
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
+    const repository = this.dataSource.getRepository(Order);
+    const allOrdersQuery = repository.createQueryBuilder('order');
+    const deliveredOrdersQuery = repository
+      .createQueryBuilder('order')
+      .where('order.status = :status', { status: OrderStatus.DELIVERED });
 
-    try {
-      const where: any = {};
-      if (from) where.deliveredAt = { ...where.deliveredAt, $gte: from };
-      if (to) where.deliveredAt = { ...where.deliveredAt, $lte: to };
-
-      const ordersQuery = this.dataSource
-        .getRepository(Order)
-        .createQueryBuilder('order')
-        .where('order.status = :status', { status: OrderStatus.DELIVERED });
-
+    for (const query of [allOrdersQuery, deliveredOrdersQuery]) {
       if (from) {
-        ordersQuery.andWhere('order.deliveredAt >= :from', { from });
+        query.andWhere('order.createdAt >= :from', {
+          from: dateBoundary(from),
+        });
       }
       if (to) {
-        ordersQuery.andWhere('order.deliveredAt <= :to', { to });
+        query.andWhere('order.createdAt < :to', {
+          to: dateBoundary(to, true),
+        });
       }
-
-      const orders = await ordersQuery
-        .select([
-          'order.deliveredAt',
-          'order.deliveryCost',
-          'order.deliveryCharged',
-        ])
-        .getMany();
-
-      let totalDeliveryCost = 0;
-      let totalDeliveryCharged = 0;
-      let deliveredCount = 0;
-
-      orders.forEach((order) => {
-        totalDeliveryCost += order.deliveryCost
-          ? this.financeService.toCents(order.deliveryCost)
-          : 0;
-        totalDeliveryCharged += order.deliveryCharged
-          ? this.financeService.toCents(order.deliveryCharged)
-          : 0;
-        deliveredCount++;
-      });
-
-      await queryRunner.release();
-
-      return {
-        deliveredOrders: deliveredCount,
-        totalDeliveryCost: totalDeliveryCost
-          ? this.financeService.fromCents(totalDeliveryCost)
-          : '0.00',
-        totalDeliveryCharged: totalDeliveryCharged
-          ? this.financeService.fromCents(totalDeliveryCharged)
-          : '0.00',
-        deliveryRate: deliveredCount > 0 ? ((deliveredCount / deliveredCount) * 100).toFixed(2) : '0.00',
-      };
-    } catch (error) {
-      await queryRunner.release();
-      throw error;
     }
+
+    const [eligibleOrders, deliveredOrders] = await Promise.all([
+      allOrdersQuery.getCount(),
+      deliveredOrdersQuery
+        .select(['order.deliveryCost', 'order.deliveryCharged'])
+        .getMany(),
+    ]);
+
+    let deliveryCostCents = 0;
+    let deliveryChargedCents = 0;
+    for (const order of deliveredOrders) {
+      deliveryCostCents += this.financeService.toCents(order.deliveryCost);
+      deliveryChargedCents += this.financeService.toCents(
+        order.deliveryCharged,
+      );
+    }
+
+    return {
+      deliveredOrders: deliveredOrders.length,
+      totalDeliveryCost: this.financeService.fromCents(deliveryCostCents),
+      totalDeliveryCharged: this.financeService.fromCents(
+        deliveryChargedCents,
+      ),
+      deliveryRate:
+        eligibleOrders > 0
+          ? ((deliveredOrders.length / eligibleOrders) * 100).toFixed(2)
+          : '0.00',
+    };
   }
 
   async getTopProducts(
@@ -207,214 +261,126 @@ export class ReportsService {
     to?: string,
     limit: number = 5,
   ) {
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
+    const query = this.dataSource
+      .getRepository(OrderItem)
+      .createQueryBuilder('item')
+      .innerJoin('item.order', 'order')
+      .select('item.productId', 'productId')
+      .addSelect('item.productName', 'productName')
+      .addSelect(
+        'SUM(item.quantity * item.unitSalePrice)',
+        'totalRevenue',
+      )
+      .addSelect('SUM(item.quantity * item.unitCost)', 'totalCost')
+      .where('order.status = :status', { status: OrderStatus.DELIVERED });
 
-    try {
-      const where: any = {};
-      if (from) where.createdAt = { ...where.createdAt, $gte: from };
-      if (to) where.createdAt = { ...where.createdAt, $lte: to };
-
-      const topProducts = await this.dataSource.getRepository(OrderItem).createQueryBuilder('item')
-        .select('item.productId', 'productId')
-        .addSelect('item.productName', 'productName')
-        .addSelect(
-          'SUM(item.quantity * item.unitSalePrice)',
-          'totalRevenue',
-        )
-        .addSelect(
-          'SUM(item.quantity * item.unitCost)',
-          'totalCost',
-        )
-        .where('order.status = :status', { status: 'delivered' })
-        .andWhere('order.createdAt >= :from', { from })
-        .andWhere('order.createdAt <= :to', { to })
-        .groupBy('item.productId')
-        .addGroupBy('item.productName')
-        .orderBy('totalRevenue', 'DESC')
-        .limit(limit)
-        .getRawMany();
-
-      await queryRunner.release();
-
-      return topProducts.map((tp: any) => ({
-        productId: tp.productId,
-        productName: tp.productName,
-        revenue: this.financeService.fromCents(tp.totalRevenue),
-        cost: this.financeService.fromCents(tp.totalCost),
-        profit: this.financeService.fromCents(
-          Number(tp.totalRevenue) - Number(tp.totalCost),
-        ),
-      }));
-    } catch (error) {
-      await queryRunner.release();
-      throw error;
+    if (from) {
+      query.andWhere('order.createdAt >= :from', {
+        from: dateBoundary(from),
+      });
     }
+    if (to) {
+      query.andWhere('order.createdAt < :to', {
+        to: dateBoundary(to, true),
+      });
+    }
+
+    const products = await query
+      .groupBy('item.productId')
+      .addGroupBy('item.productName')
+      .orderBy('SUM(item.quantity * item.unitSalePrice)', 'DESC')
+      .limit(Math.max(1, Math.min(100, Math.trunc(limit))))
+      .getRawMany<{
+        productId: number;
+        productName: string;
+        totalRevenue: string;
+        totalCost: string;
+      }>();
+
+    return products.map((product) => {
+      const revenueCents = this.financeService.toCents(product.totalRevenue);
+      const costCents = this.financeService.toCents(product.totalCost);
+
+      return {
+        productId: product.productId,
+        productName: product.productName,
+        revenue: this.financeService.fromCents(revenueCents),
+        cost: this.financeService.fromCents(costCents),
+        profit: this.financeService.fromCents(revenueCents - costCents),
+      };
+    });
   }
 
   async getSalesByDay(
     from?: string,
     to?: string,
   ) {
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
+    const orderQuery = this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('order')
+      .select('DATE(order.createdAt)', 'date')
+      .addSelect('SUM(order.totalAmount)', 'totalAmount')
+      .addSelect('SUM(order.deliveryCost)', 'deliveryCost')
+      .addSelect('SUM(order.deliveryCharged)', 'deliveryCharged')
+      .where('order.status = :status', { status: OrderStatus.DELIVERED });
+    const itemQuery = this.dataSource
+      .getRepository(OrderItem)
+      .createQueryBuilder('item')
+      .innerJoin('item.order', 'order')
+      .select('DATE(order.createdAt)', 'date')
+      .addSelect('SUM(item.quantity * item.unitCost)', 'productCost')
+      .where('order.status = :status', { status: OrderStatus.DELIVERED });
 
-    try {
-      const where: any = {};
-      if (from) where.createdAt = { ...where.createdAt, $gte: from };
-      if (to) where.createdAt = { ...where.createdAt, $lte: to };
-
-      const salesData = await this.dataSource.getRepository(Order).createQueryBuilder('order')
-        .select('DATE(order.createdAt)', 'date')
-        .addSelect('SUM(order.totalAmount)', 'totalSales')
-        .addSelect('SUM(order.deliveryCost)', 'totalDeliveryCost')
-        .addSelect('SUM(order.deliveryCharged)', 'totalDeliveryCharged')
-        .where('order.status = :status', { status: 'delivered' })
-        .andWhere('order.createdAt >= :from', { from })
-        .andWhere('order.createdAt <= :to', { to })
-        .groupBy('DATE(order.createdAt)')
-        .addGroupBy('order.deliveryCost')
-        .addGroupBy('order.deliveryCharged')
-        .orderBy('date', 'ASC')
-        .getRawMany();
-
-      await queryRunner.release();
-
-      return salesData.map((sd: any) => ({
-        date: sd.date,
-        sales: this.financeService.fromCents(sd.totalSales),
-        deliveryCost: this.financeService.fromCents(sd.totalDeliveryCost),
-        deliveryCharged: this.financeService.fromCents(sd.totalDeliveryCharged),
-        netProfit: this.financeService.fromCents(
-          Number(sd.totalSales) -
-          Number(sd.totalDeliveryCost) -
-          Number(sd.totalDeliveryCharged),
-        ),
-      }));
-    } catch (error) {
-      await queryRunner.release();
-      throw error;
-    }
-  }
-
-  async getAdvertisingPerformance(
-    adId: number,
-    from: string,
-    to: string,
-  ) {
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
-    try {
-      // Get daily ad expenses
-      const adExpenses = await this.dataSource.getRepository(AdvertisingExpense).find({
-        where: {
-          adId,
-          date: (() => {
-            const conditions: any = {};
-            if (from) conditions.gte = from;
-            if (to) conditions.lte = to;
-            return conditions;
-          })(),
-        },
-        order: { date: 'ASC' },
-      });
-
-      let totalSpend = 0;
-      for (const expense of adExpenses) {
-        totalSpend += this.financeService.toCents(expense.amount);
-      }
-
-      // Get delivered orders for this ad in the period
-      const orders = await this.dataSource.getRepository(Order).createQueryBuilder('order')
-        .innerJoin('order.ad', 'ad', 'ad.id = :adId', { adId })
-        .innerJoin('order.items', 'item')
-        .where('order.status = :status', { status: 'delivered' })
-        .andWhere('order.createdAt >= :from', { from })
-        .andWhere('order.createdAt <= :to', { to })
-        .select(['order.id', 'order.createdAt', 'order.deliveryCost', 'order.deliveryCharged', 'order.totalAmount'])
-        .addSelect('item.productId', 'productId')
-        .addSelect('item.quantity', 'quantity')
-        .addSelect('item.unitSalePrice', 'unitSalePrice')
-        .addSelect('item.unitCost', 'unitCost')
-        .getMany();
-
-      // Group by date
-      const ordersByDate = new Map<string, any[]>();
-      for (const order of orders) {
-        const dateKey = order.createdAt.toISOString().split('T')[0];
-        if (!ordersByDate.has(dateKey)) {
-          ordersByDate.set(dateKey, []);
-        }
-        ordersByDate.get(dateKey)!.push(order);
-      }
-
-      // Calculate daily metrics
-      const dailyData = [];
-      const dateLabels = [];
-
-      // Generate all dates in range
-      const startDate = new Date(from);
-      const endDate = new Date(to);
-      let currentDate = new Date(startDate);
-
-      while (currentDate <= endDate) {
-        const dateKey = currentDate.toISOString().split('T')[0];
-        dateLabels.push(dateKey);
-
-        const dayOrders = ordersByDate.get(dateKey) || [];
-        const dayExpenses = adExpenses.filter((e) => e.date === dateKey);
-
-        let daySpend = 0;
-        for (const exp of dayExpenses) {
-          daySpend += this.financeService.toCents(exp.amount);
-        }
-
-        let dayProductSales = 0;
-        let dayProductCost = 0;
-        let dayDeliveryCost = 0;
-        let deliveredCount = dayOrders.length;
-
-        for (const order of dayOrders) {
-          for (const item of order.items) {
-            dayProductSales += this.financeService.toCents(item.unitSalePrice) * item.quantity;
-            dayProductCost += this.financeService.toCents(item.unitCost) * item.quantity;
-          }
-          dayDeliveryCost += this.financeService.toCents(order.deliveryCost);
-        }
-
-        dailyData.push({
-          date: dateKey,
-          spend: daySpend,
-          deliveredOrders: deliveredCount,
-          productSales: dayProductSales,
-          productCost: dayProductCost,
-          deliveryCost: dayDeliveryCost,
-          productProfit: dayProductSales - dayProductCost - dayDeliveryCost,
-          costPerOrder: deliveredCount > 0 ? daySpend / deliveredCount : 0,
-          profitPerOrder: deliveredCount > 0
-            ? (dayProductSales - dayProductCost - dayDeliveryCost) / deliveredCount
-            : 0,
+    for (const query of [orderQuery, itemQuery]) {
+      if (from) {
+        query.andWhere('order.createdAt >= :from', {
+          from: dateBoundary(from),
         });
-
-        currentDate = new Date(currentDate.getTime() + 24 * 60 * 60 * 1000);
       }
+      if (to) {
+        query.andWhere('order.createdAt < :to', {
+          to: dateBoundary(to, true),
+        });
+      }
+    }
 
-      await queryRunner.release();
+    const [orders, costs] = await Promise.all([
+      orderQuery.groupBy('DATE(order.createdAt)').orderBy('date', 'ASC')
+        .getRawMany<{
+          date: string;
+          totalAmount: string;
+          deliveryCost: string;
+          deliveryCharged: string;
+        }>(),
+      itemQuery.groupBy('DATE(order.createdAt)')
+        .getRawMany<{ date: string; productCost: string }>(),
+    ]);
+    const costByDate = new Map(
+      costs.map((row) => [
+        row.date,
+        this.financeService.toCents(row.productCost),
+      ]),
+    );
+
+    return orders.map((order) => {
+      const totalAmountCents = this.financeService.toCents(order.totalAmount);
+      const deliveryCostCents = this.financeService.toCents(
+        order.deliveryCost,
+      );
+      const productCostCents = costByDate.get(order.date) ?? 0;
 
       return {
-        adId,
-        period: { from, to },
-        totalSpend: this.financeService.fromCents(totalSpend),
-        dailyData,
+        date: order.date,
+        sales: this.financeService.fromCents(totalAmountCents),
+        deliveryCost: this.financeService.fromCents(deliveryCostCents),
+        deliveryCharged: this.financeService.fromCents(
+          this.financeService.toCents(order.deliveryCharged),
+        ),
+        netProfit: this.financeService.fromCents(
+          totalAmountCents - productCostCents - deliveryCostCents,
+        ),
       };
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      await queryRunner.release();
-      throw error;
-    }
+    });
   }
+
 }

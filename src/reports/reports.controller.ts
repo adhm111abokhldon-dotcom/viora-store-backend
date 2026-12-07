@@ -1,12 +1,23 @@
-import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
+import {
+  Controller,
+  DefaultValuePipe,
+  Get,
+  Param,
+  ParseIntPipe,
+  Query,
+} from '@nestjs/common';
 
 import { ReportsService } from './reports.service.js';
+import { AdvertisingPerformanceService } from '../advertising-performance/advertising-performance.service.js';
 
 type ReportData = Record<string, unknown> | unknown[];
 
 @Controller('reports')
 export class ReportsController {
-  constructor(private readonly reportsService: ReportsService) {}
+  constructor(
+    private readonly reportsService: ReportsService,
+    private readonly advertisingPerformanceService: AdvertisingPerformanceService,
+  ) {}
 
   private withRangeMetadata(
     data: ReportData,
@@ -14,7 +25,7 @@ export class ReportsController {
     range: string,
   ) {
     if (Array.isArray(data)) {
-      return { data, preset: presetLabel, range };
+      return data;
     }
 
     return { ...data, preset: presetLabel, range };
@@ -27,10 +38,14 @@ export class ReportsController {
     @Query('to') to?: string,
   ) {
     const preset = this.reportsService.getDatePresets(range, from, to);
-    const data =
-      range === 'all-time' || !from
-        ? await this.reportsService.getOrderStatusDistribution()
-        : await this.reportsService.getOrderStatusDistribution(from, to);
+    const fromDate =
+      range === 'all-time' ? undefined : (from ?? preset.start ?? undefined);
+    const toDate =
+      range === 'all-time' ? undefined : (to ?? preset.end ?? undefined);
+    const data = await this.reportsService.getOrderStatusDistribution(
+      fromDate,
+      toDate,
+    );
 
     return this.withRangeMetadata(
       data,
@@ -46,10 +61,14 @@ export class ReportsController {
     @Query('to') to?: string,
   ) {
     const preset = this.reportsService.getDatePresets(range, from, to);
-    const data =
-      range === 'all-time' || !from
-        ? await this.reportsService.getDeliveryMetrics()
-        : await this.reportsService.getDeliveryMetrics(from, to);
+    const fromDate =
+      range === 'all-time' ? undefined : (from ?? preset.start ?? undefined);
+    const toDate =
+      range === 'all-time' ? undefined : (to ?? preset.end ?? undefined);
+    const data = await this.reportsService.getDeliveryMetrics(
+      fromDate,
+      toDate,
+    );
 
     return this.withRangeMetadata(
       data,
@@ -63,13 +82,18 @@ export class ReportsController {
     @Query('range') range = 'last-7-days',
     @Query('from') from?: string,
     @Query('to') to?: string,
-    @Query('limit') limit = '5',
+    @Query('limit', new DefaultValuePipe(5), ParseIntPipe) limit = 5,
   ) {
     const preset = this.reportsService.getDatePresets(range, from, to);
-    const data =
-      range === 'all-time' || !from
-        ? await this.reportsService.getTopProducts(undefined, undefined, Number(limit))
-        : await this.reportsService.getTopProducts(from, to, Number(limit));
+    const fromDate =
+      range === 'all-time' ? undefined : (from ?? preset.start ?? undefined);
+    const toDate =
+      range === 'all-time' ? undefined : (to ?? preset.end ?? undefined);
+    const data = await this.reportsService.getTopProducts(
+      fromDate,
+      toDate,
+      limit,
+    );
 
     return this.withRangeMetadata(
       data,
@@ -85,10 +109,11 @@ export class ReportsController {
     @Query('to') to?: string,
   ) {
     const preset = this.reportsService.getDatePresets(range, from, to);
-    const data =
-      range === 'all-time' || !from
-        ? await this.reportsService.getSalesByDay()
-        : await this.reportsService.getSalesByDay(from, to);
+    const fromDate =
+      range === 'all-time' ? undefined : (from ?? preset.start ?? undefined);
+    const toDate =
+      range === 'all-time' ? undefined : (to ?? preset.end ?? undefined);
+    const data = await this.reportsService.getSalesByDay(fromDate, toDate);
 
     return this.withRangeMetadata(
       data,
@@ -105,21 +130,14 @@ export class ReportsController {
     @Query('to') to?: string,
   ) {
     const preset = this.reportsService.getDatePresets(range, from, to);
-    const start = from ?? preset.start?.toISOString().slice(0, 10);
-    const end = to ?? preset.end?.toISOString().slice(0, 10);
-
-    if (!start || !end) {
-      return this.withRangeMetadata(
-        {},
-        preset.label || 'Custom range',
-        range,
-      );
-    }
-
-    const data = await this.reportsService.getAdvertisingPerformance(
+    const fromDate =
+      range === 'all-time' ? undefined : (from ?? preset.start ?? undefined);
+    const toDate =
+      range === 'all-time' ? undefined : (to ?? preset.end ?? undefined);
+    const data = await this.advertisingPerformanceService.getDailyPerformance(
       adId,
-      start,
-      end,
+      fromDate,
+      toDate,
     );
 
     return this.withRangeMetadata(

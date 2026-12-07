@@ -21,6 +21,7 @@ export class Order {
 
   @Column({ type: 'varchar', unique: true, length: 50, nullable: true })
   orderNumber: string | null;
+  @Column({ type: 'varchar', length: 10 })
   @IsString()
   @IsNotEmpty()
   @MaxLength(10)

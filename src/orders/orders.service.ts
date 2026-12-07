@@ -106,8 +106,9 @@ export class OrdersService {
       const orderItemsData: OrderItemSnapshot[] = [];
 
       for (const item of items) {
-        const product = await productRepository.findOneBy({
-          id: item.productId,
+        const product = await productRepository.findOne({
+          where: { id: item.productId },
+          lock: { mode: 'pessimistic_write' },
         });
 
         if (!product) {
@@ -119,13 +120,6 @@ export class OrdersService {
             `Product ${product.name} is unavailable`,
           );
         }
-
-        await this.inventoryService.changeStock(manager, {
-          productId: product.id,
-          quantityChange: -item.quantity,
-          type: InventoryMovementType.ORDER,
-          referenceId: 0,
-        });
 
         orderItemsData.push({
           productId: product.id,
@@ -175,10 +169,14 @@ export class OrdersService {
 
       await orderRepository.save(order);
 
-      await manager.query(
-        `UPDATE inventory_movements SET referenceId = $1 WHERE referenceId = 0 AND type = $2 ORDER BY id DESC LIMIT $3`,
-        [order.id, InventoryMovementType.ORDER, items.length],
-      );
+      for (const item of items) {
+        await this.inventoryService.changeStock(manager, {
+          productId: item.productId,
+          quantityChange: -item.quantity,
+          type: InventoryMovementType.ORDER,
+          referenceId: order.id,
+        });
+      }
 
       const orderItems: OrderItem[] = [];
 
@@ -309,7 +307,7 @@ export class OrdersService {
   }
 
   async deliver(id: number) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       const orderRepository = manager.getRepository(Order);
 
       const order = await orderRepository.findOne({
@@ -331,13 +329,13 @@ export class OrdersService {
       order.deliveredAt = new Date();
 
       await orderRepository.save(order);
-
-      return this.findOne(id);
     });
+
+    return this.findOne(id);
   }
 
   async cancel(id: number) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       const orderRepository = manager.getRepository(Order);
 
       const order = await orderRepository.findOne({
@@ -350,7 +348,7 @@ export class OrdersService {
       }
 
       if (order.status === OrderStatus.CANCELLED) {
-        return this.findOne(id);
+        return;
       }
 
       if (order.status !== OrderStatus.PENDING) {
@@ -377,9 +375,9 @@ export class OrdersService {
       order.status = OrderStatus.CANCELLED;
 
       await orderRepository.save(order);
-
-      return this.findOne(id);
     });
+
+    return this.findOne(id);
   }
 
   async update(id: number, dto: UpdateOrderDto) {
@@ -417,7 +415,7 @@ export class OrdersService {
 
       if (order.status === OrderStatus.DELIVERED) {
         if (!hasEditableFields) {
-          return this.findOne(id);
+          return;
         }
 
         const onlyPaymentChange =
@@ -439,20 +437,20 @@ export class OrdersService {
 
         order.isPaymentReceived = dto.isPaymentReceived ?? false;
         await orderRepository.save(order);
-        return this.findOne(id);
+        return;
       }
 
       if (dto.status !== undefined) {
         if (dto.status === OrderStatus.CANCELLED) {
           await this.cancelOrder(manager, order, order.items);
-          return this.findOne(id);
+          return;
         }
 
         if (dto.status === OrderStatus.DELIVERED) {
           order.status = OrderStatus.DELIVERED;
           order.deliveredAt = new Date();
           await orderRepository.save(order);
-          return this.findOne(id);
+          return;
         }
 
         throw new BadRequestException(
