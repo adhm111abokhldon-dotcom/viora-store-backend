@@ -383,9 +383,7 @@ export class PurchasesService {
     }
 
     if (query.to) {
-      queryBuilder.andWhere('purchase.purchaseDate <= :to', {
-        to: query.to,
-      });
+      queryBuilder.andWhere('purchase.purchaseDate <= :to', { to: query.to });
     }
 
     // Filter by supplier

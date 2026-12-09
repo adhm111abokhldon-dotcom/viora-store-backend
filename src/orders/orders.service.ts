@@ -256,9 +256,10 @@ export class OrdersService {
     }
 
     if (query.to) {
-      queryBuilder.andWhere('order.createdAt <= :to', {
-        to: query.to,
-      });
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(query.to)
+        ? `${query.to}T23:59:59.999Z`
+        : query.to;
+      queryBuilder.andWhere('order.createdAt <= :to', { to });
     }
 
     if (query.adId !== undefined) {
@@ -310,10 +311,12 @@ export class OrdersService {
     await this.dataSource.transaction(async (manager) => {
       const orderRepository = manager.getRepository(Order);
 
-      const order = await orderRepository.findOne({
-        where: { id },
-        relations: { items: true },
-      });
+      const order = await orderRepository
+        .createQueryBuilder('o')
+        .leftJoinAndSelect('o.items', 'items')
+        .where('o.id = :id', { id })
+        .setLock('pessimistic_write')
+        .getOne();
 
       if (!order) {
         throw new NotFoundException(`Order with id ${id} not found`);
@@ -338,10 +341,12 @@ export class OrdersService {
     await this.dataSource.transaction(async (manager) => {
       const orderRepository = manager.getRepository(Order);
 
-      const order = await orderRepository.findOne({
-        where: { id },
-        relations: { items: true },
-      });
+      const order = await orderRepository
+        .createQueryBuilder('o')
+        .leftJoinAndSelect('o.items', 'items')
+        .where('o.id = :id', { id })
+        .setLock('pessimistic_write')
+        .getOne();
 
       if (!order) {
         throw new NotFoundException(`Order with id ${id} not found`);
@@ -353,7 +358,7 @@ export class OrdersService {
 
       if (order.status !== OrderStatus.PENDING) {
         throw new BadRequestException(
-          `Only Pending orders can be cancelled. Current status: ${order.status}`,
+          `Only Pending orders can be cancelled. Current status: ${String(order.status)}`,
         );
       }
 
@@ -442,11 +447,21 @@ export class OrdersService {
 
       if (dto.status !== undefined) {
         if (dto.status === OrderStatus.CANCELLED) {
+          if (order.status !== OrderStatus.PENDING) {
+            throw new BadRequestException(
+              `Only Pending orders can be cancelled. Current status: ${String(order.status)}`,
+            );
+          }
           await this.cancelOrder(manager, order, order.items);
           return;
         }
 
         if (dto.status === OrderStatus.DELIVERED) {
+          if (order.status !== OrderStatus.PENDING) {
+            throw new BadRequestException(
+              `Only Pending orders can be delivered. Current status: ${String(order.status)}`,
+            );
+          }
           order.status = OrderStatus.DELIVERED;
           order.deliveredAt = new Date();
           await orderRepository.save(order);

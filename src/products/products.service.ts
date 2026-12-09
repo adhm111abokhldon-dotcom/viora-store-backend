@@ -10,6 +10,7 @@ import { Repository, ILike, Brackets } from 'typeorm';
 import { Product } from './entities/product.entity.js';
 import { UpdateProductDto } from './dtos/update-product.dto.js';
 import { ProductImagesService, type ImageChanges } from './product-images.service.js';
+import { CreateProductDto } from './dtos/create-product.dto.js';
 
 export interface ProductListQuery {
   search?: string;
@@ -28,6 +29,61 @@ export class ProductsService {
     private readonly productImagesService: ProductImagesService,
   ) {}
 
+  async create(dto: CreateProductDto) {
+    return this.productRepository.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(Product);
+      const slug = dto.slug?.trim() || this.generateSlug(dto.name);
+
+      const existingSlug = await repository.findOne({
+        where: { slug },
+        select: { id: true },
+      });
+      if (existingSlug) {
+        throw new BadRequestException('A product with this slug already exists');
+      }
+
+      const stockQuantity = dto.stockQuantity ?? 0;
+      const product = repository.create({
+        name: dto.name.trim(),
+        brand: dto.brand?.trim() || null,
+        slug,
+        costPrice: dto.costPrice.toFixed(2),
+        defaultSalePrice: dto.defaultSalePrice.toFixed(2),
+        stockQuantity,
+        isAvailable: dto.isAvailable ?? stockQuantity > 0,
+        isVisible: dto.isVisible ?? false,
+        shortDescription: dto.shortDescription?.trim() || null,
+        description: dto.description?.trim() || null,
+        benefits: dto.benefits?.trim() || null,
+        ingredients: dto.ingredients?.trim() || null,
+        howToUse: dto.howToUse?.trim() || null,
+        size: dto.size === null || dto.size === undefined
+          ? null
+          : dto.size.toFixed(2).replace(/\.?0+$/, ''),
+        sizeUnit: dto.sizeUnit?.trim() || null,
+        productNumber: null,
+      });
+
+      const saved = await repository.save(product);
+      saved.productNumber = `PRD-${saved.id}`;
+      await repository.save(saved);
+      return repository.findOne({
+        where: { id: saved.id },
+        relations: { images: true },
+      });
+    });
+  }
+
+  private generateSlug(name: string): string {
+    return name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'product';
+  }
+
   async findAll(query: ProductListQuery) {
     this.validatePagination(query.page, query.limit);
 
@@ -44,7 +100,7 @@ export class ProductsService {
       .getManyAndCount();
 
     return {
-      data: products.map((product) => this.toPublicProduct(product)),
+      data: products,
       meta: {
         total,
         page: query.page,
@@ -142,7 +198,7 @@ export class ProductsService {
       ],
       relations: { images: true },
       order: { createdAt: 'DESC' },
-    }).then((products) => products.map((product) => this.toPublicProduct(product)));
+    }).then((products) => products);
   }
 
   async findOne(id: number) {

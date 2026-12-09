@@ -119,10 +119,9 @@ describe('ProductsService', () => {
     expect(result.data[0]).toMatchObject({
       name: product.name,
       defaultSalePrice: product.defaultSalePrice,
-      images: ['https://example.test/serum.jpg'],
+      costPrice: product.costPrice,
+      stockQuantity: product.stockQuantity,
     });
-    expect(result.data[0]).not.toHaveProperty('costPrice');
-    expect(result.data[0]).not.toHaveProperty('stockQuantity');
   });
 
   it('returns only storefront-safe fields for the public slug response', async () => {
@@ -143,7 +142,7 @@ describe('ProductsService', () => {
     expect(result).not.toHaveProperty('stockQuantity');
   });
 
-  it('keeps the existing search operation and returns safe product data', async () => {
+  it('keeps the existing search operation and returns admin product data', async () => {
     const [result] = await service.searchProducts('serum');
 
     expect(productRepository.find).toHaveBeenCalledWith(
@@ -158,9 +157,9 @@ describe('ProductsService', () => {
     expect(result).toMatchObject({
       name: product.name,
       defaultSalePrice: product.defaultSalePrice,
+      costPrice: product.costPrice,
+      stockQuantity: product.stockQuantity,
     });
-    expect(result).not.toHaveProperty('costPrice');
-    expect(result).not.toHaveProperty('stockQuantity');
   });
 
   it('starts filter-only queries with a WHERE clause', async () => {

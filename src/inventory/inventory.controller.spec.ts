@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { InventoryController } from './inventory.controller.js';
 import { InventoryService } from './inventory.service.js';
+import { DataSource } from 'typeorm';
 
 describe('InventoryController', () => {
   let controller: InventoryController;
@@ -8,7 +9,10 @@ describe('InventoryController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [InventoryController],
-      providers: [InventoryService],
+      providers: [
+        InventoryService,
+        { provide: DataSource, useValue: { getRepository: vi.fn(), transaction: vi.fn() } },
+      ],
     }).compile();
 
     controller = module.get<InventoryController>(InventoryController);

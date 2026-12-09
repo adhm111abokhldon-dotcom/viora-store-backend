@@ -14,6 +14,7 @@ export enum InventoryMovementType {
   ORDER = 'order',
   ORDER_UPDATE = 'order_update',
   ORDER_CANCEL = 'order_cancel',
+  MANUAL_ADJUSTMENT = 'manual_adjustment',
 }
 
 @Entity('inventory_movements')
@@ -39,6 +40,9 @@ export class InventoryMovement {
 
   @Column({ type: 'integer', nullable: true })
   referenceId: number | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  reason: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

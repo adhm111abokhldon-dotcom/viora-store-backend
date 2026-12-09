@@ -1,41 +1,78 @@
 import {
-  IsString,
-  IsNotEmpty,
-  IsNumber,
-  Min,
   IsBoolean,
+  IsInt,
+  IsNotEmpty,
   IsOptional,
-  Matches,
-  IsUrl,
+  IsNumber,
+  IsString,
+  MaxLength,
+  Min,
 } from 'class-validator';
 
 export class CreateProductDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(150)
   name: string;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  brand: string;
+  @MaxLength(100)
+  brand?: string | null;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-  slug: string;
+  @MaxLength(180)
+  slug?: string;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  description: string;
+  description?: string | null;
 
   @IsNumber()
-  @Min(0.01)
-  price: number;
+  @Min(0)
+  costPrice: number;
 
-  @IsString()
-  @IsNotEmpty()
-  @IsUrl()
-  image: string;
+  @IsNumber()
+  @Min(0)
+  defaultSalePrice: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  stockQuantity?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
+
   @IsOptional()
   @IsBoolean()
   isAvailable?: boolean;
+
+  @IsOptional()
+  @IsString()
+  shortDescription?: string | null;
+
+  @IsOptional()
+  @IsString()
+  benefits?: string | null;
+
+  @IsOptional()
+  @IsString()
+  ingredients?: string | null;
+
+  @IsOptional()
+  @IsString()
+  howToUse?: string | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  size?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  sizeUnit?: string | null;
 }

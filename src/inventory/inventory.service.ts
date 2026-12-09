@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 
 import { EntityManager } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { Product } from '../products/entities/product.entity.js';
 import {
   InventoryMovement,
@@ -16,12 +17,82 @@ interface ChangeStockParams {
   quantityChange: number;
   type: InventoryMovementType;
   referenceId?: number;
+  reason?: string;
 }
 
 @Injectable()
 export class InventoryService {
+  constructor(private readonly dataSource: DataSource) {}
+
+  async getStock() {
+    const products = await this.dataSource.getRepository(Product).find({
+      select: {
+        id: true,
+        name: true,
+        productNumber: true,
+        stockQuantity: true,
+        isAvailable: true,
+      },
+      order: { name: 'ASC' },
+    });
+
+    return products.map((product) => ({
+      id: product.id,
+      name: product.name,
+      productNumber: product.productNumber,
+      stockQuantity: product.stockQuantity,
+      isAvailable: product.isAvailable,
+      stockStatus: product.stockQuantity <= 0
+        ? 'out_of_stock'
+        : product.stockQuantity <= 10
+          ? 'low_stock'
+          : 'in_stock',
+    }));
+  }
+
+  async getMovements(productId?: number, page = 1, limit = 20) {
+    const safePage = Number.isSafeInteger(page) && page > 0 ? page : 1;
+    const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
+      ? limit
+      : 20;
+    const repository = this.dataSource.getRepository(InventoryMovement);
+    const where = productId ? { productId } : {};
+    const [data, total] = await repository.findAndCount({
+      where,
+      relations: { product: true },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      skip: (safePage - 1) * safeLimit,
+      take: safeLimit,
+    });
+
+    return {
+      data,
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
+  async adjust(productId: number, quantityChange: number, reason?: string) {
+    return this.dataSource.transaction(async (manager) => {
+      const movement = await this.changeStock(manager, {
+        productId,
+        quantityChange,
+        type: InventoryMovementType.MANUAL_ADJUSTMENT,
+        reason,
+      });
+      return {
+        ...movement,
+        reason: reason?.trim() || null,
+      };
+    });
+  }
+
   async changeStock(manager: EntityManager, params: ChangeStockParams) {
-    const { productId, quantityChange, type, referenceId } = params;
+    const { productId, quantityChange, type, referenceId, reason } = params;
 
     if (!Number.isInteger(quantityChange) || quantityChange === 0) {
       throw new BadRequestException(
@@ -66,6 +137,7 @@ export class InventoryService {
       quantityChange,
       type,
       referenceId: referenceId ?? null,
+      reason: reason?.trim() || null,
     });
 
     await movementRepository.save(movement);

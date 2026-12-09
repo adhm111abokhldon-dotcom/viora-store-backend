@@ -10,6 +10,7 @@ import {
   Query,
   UploadedFiles,
   UseInterceptors,
+  Post,
 } from '@nestjs/common';
 
 import { FilesInterceptor } from '@nestjs/platform-express';
@@ -18,10 +19,16 @@ import { ProductsService } from './products.service.js';
 import { plainToInstance } from 'class-transformer';
 import { ProductUpdateRequestDto } from './dtos/product-update-request.dto.js';
 import { validate } from 'class-validator';
+import { CreateProductDto } from './dtos/create-product.dto.js';
 
 @Controller('products')
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
+
+  @Post()
+  create(@Body() dto: CreateProductDto) {
+    return this.productsService.create(dto);
+  }
 
   @Get()
   findAll(
@@ -46,6 +53,16 @@ export class ProductsController {
   @Get('search')
   search(@Query('name') name = '') {
     return this.productsService.searchProducts(name);
+  }
+
+  @Get('storefront')
+  findStorefront() {
+    return this.productsService.findStorefrontProducts();
+  }
+
+  @Get('storefront/:slug')
+  findStorefrontOne(@Param('slug') slug: string) {
+    return this.productsService.findStorefrontProduct(slug);
   }
 
   @Get(':slug')
