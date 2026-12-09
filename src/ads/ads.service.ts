@@ -12,7 +12,6 @@ import { DataSource, In } from 'typeorm';
 
 import { Ad } from './entities/ad.entity.js';
 import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
-import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
 import { AdStatus } from './enums/ad-status.enum.js';
@@ -39,7 +38,6 @@ interface AdProfitMetric {
 }
 
 interface AdSpendMetric {
-  manualSpendCents: number;
   windsorSpendCents: number;
 }
 
@@ -343,7 +341,6 @@ export class AdsService {
       .where('o.status = :status', {
         status: OrderStatus.DELIVERED,
       })
-      .andWhere('COALESCE(o.deliveredAt, o.confirmedAt) IS NOT NULL')
       .groupBy('a.id')
       .addGroupBy('o.id')
       .addGroupBy('o.deliveryCharged')
@@ -389,37 +386,18 @@ export class AdsService {
   }
 
   private async getSpendMetricsByAd(): Promise<Map<number, AdSpendMetric>> {
-    const [manualRows, windsorRows] = await Promise.all([
-      this.dataSource
-        .getRepository(AdvertisingExpense)
-        .createQueryBuilder('expense')
-        .select('expense.adId', 'adId')
-        .addSelect('SUM(expense.amount)', 'amount')
-        .groupBy('expense.adId')
-        .getRawMany<{ adId: number | string; amount: string }>(),
-      this.dataSource
-        .getRepository(WindsorAdDailySpend)
-        .createQueryBuilder('spend')
-        .select('spend.adId', 'adId')
-        .addSelect('SUM(spend.amount)', 'amount')
-        .groupBy('spend.adId')
-        .getRawMany<{ adId: number | string; amount: string }>(),
-    ]);
+    const windsorRows = await this.dataSource
+      .getRepository(WindsorAdDailySpend)
+      .createQueryBuilder('spend')
+      .select('spend.adId', 'adId')
+      .addSelect('SUM(spend.amount)', 'amount')
+      .groupBy('spend.adId')
+      .getRawMany<{ adId: number | string; amount: string }>();
 
     const metrics = new Map<number, AdSpendMetric>();
-    for (const row of manualRows) {
-      const adId = Number(row.adId);
-      const metric = metrics.get(adId) ?? {
-        manualSpendCents: 0,
-        windsorSpendCents: 0,
-      };
-      metric.manualSpendCents += this.financeService.toCents(row.amount);
-      metrics.set(adId, metric);
-    }
     for (const row of windsorRows) {
       const adId = Number(row.adId);
       const metric = metrics.get(adId) ?? {
-        manualSpendCents: 0,
         windsorSpendCents: 0,
       };
       metric.windsorSpendCents += this.financeService.toCents(row.amount);
@@ -439,22 +417,17 @@ export class AdsService {
     };
 
     const spendMetric = spendMetrics.get(ad.id) ?? {
-      manualSpendCents: 0,
       windsorSpendCents: 0,
     };
-    const spendCents =
-      spendMetric.manualSpendCents + spendMetric.windsorSpendCents;
+    const spendCents = spendMetric.windsorSpendCents;
 
     return Object.assign(new Ad(), ad, {
       totalSpend: this.financeService.fromCents(spendCents),
-      manualAdvertisingSpend: this.financeService.fromCents(
-        spendMetric.manualSpendCents,
-      ),
       windsorAdvertisingSpend: this.financeService.fromCents(
         spendMetric.windsorSpendCents,
       ),
       advertisingSpendCoverage:
-        'dated manual expenses plus date-level Windsor spend; lifetime totals excluded',
+        'Windsor daily spend since sync start; lifetime totals excluded',
       deliveredOrdersCount: metric.deliveredOrdersCount,
       ordersProfit: this.financeService.fromCents(
         metric.ordersProfitCents,

@@ -4,14 +4,10 @@ import type { SelectQueryBuilder } from 'typeorm';
 
 import { Ad } from '../ads/entities/ad.entity.js';
 import { WindsorAdDailySpend } from '../ads/entities/windsor-ad-daily-spend.entity.js';
-import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { FinanceService, OrderProductInput } from '../finance/finance.service.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
 import { formatDateInTimeZone, ResolvedDateRange } from '../common/date-range.js';
-
-const REALIZED_DATE_EXPRESSION =
-  'COALESCE(order.deliveredAt, order.confirmedAt)';
 
 interface DeliveredOrder {
   order: Order;
@@ -66,23 +62,6 @@ export class AdvertisingPerformanceService {
     }
   }
 
-  private applyRealizedDateRange(
-    query: SelectQueryBuilder<Order>,
-    range: ResolvedDateRange,
-  ) {
-    query.andWhere(`${REALIZED_DATE_EXPRESSION} IS NOT NULL`);
-    if (range.fromInclusive) {
-      query.andWhere(`${REALIZED_DATE_EXPRESSION} >= :rangeStart`, {
-        rangeStart: range.fromInclusive,
-      });
-    }
-    if (range.toExclusive) {
-      query.andWhere(`${REALIZED_DATE_EXPRESSION} < :rangeEnd`, {
-        rangeEnd: range.toExclusive,
-      });
-    }
-  }
-
   private async getAd(adId: number) {
     const ad = await this.dataSource.getRepository(Ad).findOneBy({ id: adId });
     if (!ad) {
@@ -123,19 +102,13 @@ export class AdvertisingPerformanceService {
       .leftJoinAndSelect('order.items', 'item')
       .innerJoin('order.ad', 'ad', 'ad.id = :adId', { adId })
       .where('order.status = :status', { status: OrderStatus.DELIVERED })
-      .orderBy(REALIZED_DATE_EXPRESSION, 'ASC')
+      .orderBy('order.createdAt', 'ASC')
       .addOrderBy('order.id', 'ASC')
       .addOrderBy('item.id', 'ASC');
-    this.applyRealizedDateRange(query, range);
+    this.applyCreatedDateRange(query, range);
 
     const orders = await query.getMany();
     return orders.map((order): DeliveredOrder => {
-      const realizedAt = order.deliveredAt ?? order.confirmedAt;
-      if (!realizedAt) {
-        throw new Error(
-          `Delivered order ${order.id} is missing a realized timestamp`,
-        );
-      }
       const items: OrderProductInput[] = (order.items ?? []).map((item) => ({
         productId: item.productId,
         productName: item.productName,
@@ -155,7 +128,7 @@ export class AdvertisingPerformanceService {
 
       return {
         order,
-        date: formatDateInTimeZone(realizedAt),
+        date: formatDateInTimeZone(order.createdAt),
         productSalesCents: financials.productSalesCents,
         productCostCents: financials.productCostCents,
         deliveryCostCents,
@@ -189,23 +162,6 @@ export class AdvertisingPerformanceService {
       .take(limit);
     this.applyCreatedDateRange(query, range);
     return query.getManyAndCount();
-  }
-
-  private async getExpenses(adId: number, range: ResolvedDateRange) {
-    const query = this.dataSource
-      .getRepository(AdvertisingExpense)
-      .createQueryBuilder('expense')
-      .where('expense.adId = :adId', { adId })
-      .orderBy('expense.date', 'ASC');
-    if (range.fromDate) {
-      query.andWhere('expense.date >= :fromDate', {
-        fromDate: range.fromDate,
-      });
-    }
-    if (range.toDate) {
-      query.andWhere('expense.date <= :toDate', { toDate: range.toDate });
-    }
-    return query.getMany();
   }
 
   private async getWindsorSpend(adId: number, range: ResolvedDateRange) {
@@ -316,77 +272,37 @@ export class AdvertisingPerformanceService {
       throw new BadRequestException('Limit must be between 1 and 100');
     }
 
-    const [
-      ,
-      statusCounts,
-      orders,
-      expenses,
-      windsorSpend,
-      orderPage,
-    ] = await Promise.all([
+    const [, statusCounts, orders, windsorSpend, orderPage] = await Promise.all([
       this.getAd(adId),
       this.getLinkedOrderStatusCounts(adId, range),
       this.getDeliveredOrders(adId, range),
-      this.getExpenses(adId, range),
       this.getWindsorSpend(adId, range),
       this.getLinkedOrdersPage(adId, range, page, limit),
     ]);
 
-    const expenseByDate = new Map<string, number>();
-    let datedSpendCents = 0;
-    for (const expense of expenses) {
-      const amountCents = this.financeService.toCents(expense.amount);
-      expenseByDate.set(
-        expense.date,
-        (expenseByDate.get(expense.date) ?? 0) + amountCents,
-      );
-      datedSpendCents += amountCents;
-    }
-
     const windsorSpendByDate = new Map<string, number>();
-    let syncedSpendCents = 0;
+    let totalSpendCents = 0;
     for (const spend of windsorSpend) {
       const amountCents = this.financeService.toCents(spend.amount);
       windsorSpendByDate.set(
         spend.date,
         (windsorSpendByDate.get(spend.date) ?? 0) + amountCents,
       );
-      syncedSpendCents += amountCents;
+      totalSpendCents += amountCents;
     }
 
-    const totalSpendCents = datedSpendCents + syncedSpendCents;
-    const spendByDate = new Map(expenseByDate);
-    for (const [date, amountCents] of windsorSpendByDate) {
-      spendByDate.set(date, (spendByDate.get(date) ?? 0) + amountCents);
-    }
+    const allocation = this.financeService.allocateAdvertisingSpend(
+      totalSpendCents,
+      orders.map((order) => ({
+        orderId: order.order.id,
+        productIds: order.products.map((product) => product.productId),
+      })),
+    );
     const ordersByDate = new Map<string, DeliveredOrder[]>();
     for (const order of orders) {
       const dayOrders = ordersByDate.get(order.date) ?? [];
       dayOrders.push(order);
       ordersByDate.set(order.date, dayOrders);
-    }
-    const allocationByOrder = new Map<number, number>();
-    const allocationByProduct = new Map<string, number>();
-    for (const [date, spendCents] of spendByDate) {
-      const allocation = this.financeService.allocateAdvertisingSpend(
-        spendCents,
-        (ordersByDate.get(date) ?? []).map((order) => ({
-          orderId: order.order.id,
-          productIds: order.products.map((product) => product.productId),
-        })),
-      );
-      for (const [orderId, cents] of allocation.allocationByOrder) {
-        allocationByOrder.set(
-          orderId,
-          (allocationByOrder.get(orderId) ?? 0) + cents,
-        );
-      }
-      for (const [productId, cents] of allocation.allocationByProduct) {
-        allocationByProduct.set(
-          productId,
-          (allocationByProduct.get(productId) ?? 0) + cents,
-        );
-      }
     }
     const profitBeforeAdvertisingCents = orders.reduce(
       (total, order) => total + order.profitBeforeAdvertisingCents,
@@ -394,11 +310,10 @@ export class AdvertisingPerformanceService {
     );
     const productSummary = this.buildProductSummary(
       orders,
-      allocationByProduct,
+      allocation.allocationByProduct,
     );
     const dates = new Set([
       ...orders.map((order) => order.date),
-      ...expenseByDate.keys(),
       ...windsorSpendByDate.keys(),
     ]);
     if (range.fromDate && range.toDate) {
@@ -416,15 +331,11 @@ export class AdvertisingPerformanceService {
           (total, order) => total + order.profitBeforeAdvertisingCents,
           0,
         );
-        const expenseSpendCents = expenseByDate.get(date) ?? 0;
         const windsorSpendCents = windsorSpendByDate.get(date) ?? 0;
 
         return {
           date,
-          dateBasis:
-            'deliveredAt, falling back to confirmedAt; undated delivered orders excluded',
-          advertisingSpendDateBasis:
-            'manual expense dates and Windsor source date dimension',
+          dateBasis: 'createdAt',
           productRevenue: this.financeService.fromCents(
             dayOrders.reduce(
               (total, order) => total + order.productSalesCents,
@@ -450,20 +361,14 @@ export class AdvertisingPerformanceService {
             ),
           ),
           profitBeforeAdvertising: this.financeService.fromCents(dayProfit),
-          datedAdvertisingSpend: this.financeService.fromCents(
-            expenseSpendCents,
-          ),
-          manualAdvertisingSpend: this.financeService.fromCents(
-            expenseSpendCents,
-          ),
           windsorAdvertisingSpend: this.financeService.fromCents(
             windsorSpendCents,
           ),
           advertisingSpend: this.financeService.fromCents(
-            expenseSpendCents + windsorSpendCents,
+            windsorSpendCents,
           ),
           netProfitAfterAdvertising: this.financeService.fromCents(
-            dayProfit - expenseSpendCents - windsorSpendCents,
+            dayProfit - windsorSpendCents,
           ),
           deliveredOrders: dayOrders.length,
         };
@@ -489,13 +394,15 @@ export class AdvertisingPerformanceService {
         financials.deliveryChargedCents,
       );
       const isDelivered = order.status === OrderStatus.DELIVERED;
-      const assignedAdvertisingSpend = allocationByOrder.get(order.id);
+      const assignedAdvertisingSpend =
+        allocation.allocationByOrder.get(order.id);
 
       return {
         orderId: order.orderId,
         orderNumber: order.orderNumber,
         creationDate: order.createdAt,
-        deliveryDate: order.deliveredAt ?? order.confirmedAt,
+        deliveryDate: order.deliveredAt,
+        confirmationDate: order.confirmedAt,
         status: order.status,
         products: itemProducts.map((product) => ({
           productId: Number(product.productId),
@@ -548,39 +455,28 @@ export class AdvertisingPerformanceService {
       };
     });
     const allocatedAdvertisingSpendCents = Array.from(
-      allocationByOrder.values(),
+      allocation.allocationByOrder.values(),
     ).reduce((total, cents) => total + cents, 0);
 
     return {
       adId,
       period: { from: range.fromDate, to: range.toDate },
       dateBasis: {
-        financials: 'deliveredAt, falling back to confirmedAt',
-        funnelAndLinkedOrders: 'createdAt',
-        advertisingSpend:
-          'manual expense dates and Windsor source date dimension',
-        undatedDeliveredOrders:
-          'excluded when both realized timestamps are null',
+        orders: 'createdAt',
+        advertisingSpend: 'Windsor daily spend date',
       },
       summary: {
         advertisingSpend: this.financeService.fromCents(totalSpendCents),
-        datedAdvertisingSpend: this.financeService.fromCents(
-          datedSpendCents,
-        ),
-        manualAdvertisingSpend: this.financeService.fromCents(
-          datedSpendCents,
-        ),
         syncedAdvertisingSpend: this.financeService.fromCents(
-          syncedSpendCents,
+          totalSpendCents,
         ),
         advertisingSpendCoverage:
-          'manual dated expenses plus Windsor daily records since sync start; lifetime totals excluded',
+          'Windsor daily records since sync start; lifetime totals excluded',
         clicks: null,
         messages: null,
         costPerMessage: null,
         linkedOrders: totalLinkedOrders,
-        financialDeliveredOrders: orders.length,
-        deliveredOrders: statusCounts[OrderStatus.DELIVERED],
+        deliveredOrders: orders.length,
         cancelledOrders: statusCounts[OrderStatus.CANCELLED],
         pendingOrders: statusCounts[OrderStatus.PENDING],
         costPerDeliveredOrder:
@@ -622,7 +518,7 @@ export class AdvertisingPerformanceService {
           allocatedAdvertisingSpendCents,
         ),
         unallocatedAdvertisingSpend: this.financeService.fromCents(
-          totalSpendCents - allocatedAdvertisingSpendCents,
+          allocation.unallocatedCents,
         ),
         netProfitAfterAdvertising: this.financeService.fromCents(
           profitBeforeAdvertisingCents - totalSpendCents,

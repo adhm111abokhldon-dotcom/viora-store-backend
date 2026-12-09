@@ -7,6 +7,7 @@ import { AdsController } from './ads.controller.js';
 import { Ad } from './entities/ad.entity.js';
 import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
 import { FinanceModule } from '../finance/finance.module.js';
+// Keep the legacy table mapped to preserve existing manual records while sync is enabled.
 import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 
 @Module({

@@ -1,9 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 
-import { Ad } from '../ads/entities/ad.entity.js';
 import { WindsorAdDailySpend } from '../ads/entities/windsor-ad-daily-spend.entity.js';
-import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { resolveDateRange } from '../common/date-range.js';
 import { FinanceService } from '../finance/finance.service.js';
 import { Order } from '../orders/entities/order.entity.js';
@@ -27,17 +25,20 @@ class QueryBuilderMock {
 
 describe('ReportsService', () => {
   let service: ReportsService;
-  let createdAtQuery: QueryBuilderMock;
-  let realizedAtQuery: QueryBuilderMock;
+  let statusQuery: QueryBuilderMock;
+  let deliveredOrdersQuery: QueryBuilderMock;
   let windsorSpendQuery: QueryBuilderMock;
 
   beforeEach(async () => {
-    createdAtQuery = new QueryBuilderMock([]);
-    realizedAtQuery = new QueryBuilderMock([
+    statusQuery = new QueryBuilderMock([
+      { status: OrderStatus.DELIVERED, count: '1' },
+      { status: OrderStatus.PENDING, count: '1' },
+      { status: OrderStatus.CANCELLED, count: '1' },
+    ]);
+    deliveredOrdersQuery = new QueryBuilderMock([
       {
         orderId: '4',
-        createdAt: new Date('2025-03-09T12:00:00.000Z'),
-        realizedAt: new Date('2025-03-10T12:00:00.000Z'),
+        createdAt: new Date('2025-03-10T12:00:00.000Z'),
         status: OrderStatus.DELIVERED,
         deliveryCost: '4.00',
         deliveryCharged: '2.00',
@@ -49,70 +50,32 @@ describe('ReportsService', () => {
         unitSalePrice: '20.00',
         unitCost: '5.00',
       },
-      {
-        orderId: '5',
-        createdAt: new Date('2025-03-10T12:00:00.000Z'),
-        realizedAt: new Date('2025-03-11T12:00:00.000Z'),
-        status: OrderStatus.DELIVERED,
-        deliveryCost: '5.00',
-        deliveryCharged: '3.00',
-        adId: '7',
-        itemId: '10',
-        productId: '20',
-        productName: 'Second product snapshot',
-        quantity: '1',
-        unitSalePrice: '30.00',
-        unitCost: '10.00',
-      },
-    ]);
-    const expenses = new QueryBuilderMock([
-      {
-        adId: 7,
-        date: '2025-03-10',
-        amount: '10.00',
-      },
     ]);
     windsorSpendQuery = new QueryBuilderMock([
-      {
-        adId: 7,
-        date: '2025-03-11',
-        amount: '20.00',
-      },
+      { adId: 7, date: '2025-03-11', amount: '20.00' },
+      { adId: 99, date: '2025-03-11', amount: '5.00' },
     ]);
-    const orderQueries = [
-      createdAtQuery,
-      realizedAtQuery,
-      new QueryBuilderMock(realizedAtQuery['rows']),
-    ];
+    const orderQueries = [statusQuery, deliveredOrdersQuery];
     let orderQueryIndex = 0;
     const dataSource = {
       getRepository: vi.fn(
-        (
-          entity:
-            | typeof Order
-            | typeof AdvertisingExpense
-            | typeof Ad
-            | typeof WindsorAdDailySpend,
-        ) => {
-        if (entity === Order) {
-          return {
-            createQueryBuilder: () => {
-              const query = orderQueries[orderQueryIndex];
-              orderQueryIndex += 1;
-              if (!query) {
-                throw new Error('Unexpected order query');
-              }
-              return query;
-            },
-          };
-        }
-        if (entity === AdvertisingExpense) {
-          return { createQueryBuilder: () => expenses };
-        }
-        if (entity === WindsorAdDailySpend) {
-          return { createQueryBuilder: () => windsorSpendQuery };
-        }
-        return { find: vi.fn().mockResolvedValue([]) };
+        (entity: typeof Order | typeof WindsorAdDailySpend) => {
+          if (entity === Order) {
+            return {
+              createQueryBuilder: () => {
+                const query = orderQueries[orderQueryIndex];
+                orderQueryIndex += 1;
+                if (!query) {
+                  throw new Error('Unexpected order query');
+                }
+                return query;
+              },
+            };
+          }
+          if (entity === WindsorAdDailySpend) {
+            return { createQueryBuilder: () => windsorSpendQuery };
+          }
+          throw new Error(`Unexpected repository: ${entity.name}`);
         },
       ),
     };
@@ -128,64 +91,74 @@ describe('ReportsService', () => {
     service = module.get<ReportsService>(ReportsService);
   });
 
-  it('reconciles delivered-order profit with dated ad spend', async () => {
+  it('uses createdAt order scope and allocates period Windsor spend once', async () => {
+    const range = resolveDateRange('custom', '2025-03-10', '2025-03-11');
+    const result = await service.getSummary(range);
+
+    expect(result.summary).toMatchObject({
+      totalOrders: 3,
+      deliveredOrders: 1,
+      pendingOrders: 1,
+      cancelledOrders: 1,
+      productRevenue: '20.00',
+      productCost: '5.00',
+      actualDeliveryCost: '4.00',
+      deliveryCharged: '2.00',
+      profitBeforeAdvertising: '13.00',
+      advertisingSpend: '25.00',
+      allocatedAdvertisingSpend: '20.00',
+      unallocatedAdvertisingSpend: '5.00',
+      netProfitAfterAdvertising: '-12.00',
+    });
+    expect(result.dateBasis).toBe('createdAt');
+    expect(statusQuery.andWhere.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          'order.createdAt >= :rangeStart',
+          { rangeStart: range.fromInclusive },
+        ],
+        [
+          'order.createdAt < :rangeEnd',
+          { rangeEnd: range.toExclusive },
+        ],
+      ]),
+    );
+    expect(deliveredOrdersQuery.andWhere.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          'order.createdAt >= :rangeStart',
+          { rangeStart: range.fromInclusive },
+        ],
+        [
+          'order.createdAt < :rangeEnd',
+          { rangeEnd: range.toExclusive },
+        ],
+      ]),
+    );
+  });
+
+  it('reports all Windsor spend as unallocated when there are no eligible orders', async () => {
+    deliveredOrdersQuery.getRawMany.mockResolvedValue([]);
+    statusQuery.getRawMany.mockResolvedValue([
+      { status: OrderStatus.PENDING, count: '1' },
+      { status: OrderStatus.CANCELLED, count: '1' },
+    ]);
+
     const result = await service.getSummary(
       resolveDateRange('custom', '2025-03-10', '2025-03-11'),
     );
 
     expect(result.summary).toMatchObject({
+      advertisingSpend: '25.00',
+      allocatedAdvertisingSpend: '0.00',
+      unallocatedAdvertisingSpend: '25.00',
       deliveredOrders: 0,
-      productRevenue: '50.00',
-      productCost: '15.00',
-      actualDeliveryCost: '9.00',
-      deliveryCharged: '5.00',
-      profitBeforeAdvertising: '31.00',
-      advertisingSpend: '30.00',
-      manualAdvertisingSpend: '10.00',
-      windsorAdvertisingSpend: '20.00',
-      allocatedAdvertisingSpend: '30.00',
-      unallocatedAdvertisingSpend: '0.00',
-      netProfitAfterAdvertising: '1.00',
     });
-    expect(result.dateBasis).toEqual({
-      funnel: 'createdAt',
-      realizedFinancials: 'deliveredAt, falling back to confirmedAt',
-      advertisingSpend:
-        'manual expense dates and Windsor source date dimension',
-      undatedDeliveredOrders:
-        'excluded when both realized timestamps are null',
-    });
-    expect(createdAtQuery.andWhere.mock.calls).toContainEqual([
-      'order.createdAt >= :rangeStart',
-      { rangeStart: new Date('2025-03-09T22:00:00.000Z') },
-    ]);
-    expect(realizedAtQuery.andWhere.mock.calls).toContainEqual([
-      'COALESCE(order.deliveredAt, order.confirmedAt) >= :rangeStart',
-      { rangeStart: new Date('2025-03-09T22:00:00.000Z') },
-    ]);
-    expect(realizedAtQuery.andWhere.mock.calls).toContainEqual([
-      'COALESCE(order.deliveredAt, order.confirmedAt) < :rangeEnd',
-      { rangeEnd: new Date('2025-03-11T22:00:00.000Z') },
-    ]);
-    expect(windsorSpendQuery.andWhere.mock.calls).toContainEqual([
-      'spend.date >= :fromDate',
-      { fromDate: '2025-03-10' },
-    ]);
-    expect(windsorSpendQuery.andWhere.mock.calls).toContainEqual([
-      'spend.date <= :toDate',
-      { toDate: '2025-03-11' },
-    ]);
-
-    const productPerformance = await service.getProductPerformance(
-      resolveDateRange('custom', '2025-03-10', '2025-03-11'),
-      10,
+    expect(
+      Number(result.summary.advertisingSpend),
+    ).toBe(
+      Number(result.summary.allocatedAdvertisingSpend) +
+        Number(result.summary.unallocatedAdvertisingSpend),
     );
-    expect(productPerformance.byRevenue.map((product) => [
-      product.productId,
-      product.allocatedAdvertisingSpend,
-    ])).toEqual([
-      [20, '20.00'],
-      [10, '10.00'],
-    ]);
   });
 });

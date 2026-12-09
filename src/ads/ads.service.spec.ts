@@ -4,7 +4,6 @@ import { DataSource } from 'typeorm';
 
 import { Ad } from './entities/ad.entity.js';
 import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
-import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { FinanceService } from '../finance/finance.service.js';
 import { AdsService } from './ads.service.js';
@@ -37,47 +36,46 @@ describe('AdsService', () => {
           entity:
             | typeof Ad
             | typeof Order
-            | typeof AdvertisingExpense
             | typeof WindsorAdDailySpend,
         ) => {
-        if (entity === Order) {
+          if (entity === Order) {
+            return {
+              createQueryBuilder: () => ({
+                innerJoin: vi.fn().mockReturnThis(),
+                select: vi.fn().mockReturnThis(),
+                addSelect: vi.fn().mockReturnThis(),
+                where: vi.fn().mockReturnThis(),
+                andWhere: vi.fn().mockReturnThis(),
+                groupBy: orderQuery.groupBy,
+                addGroupBy: orderQuery.addGroupBy,
+                getRawMany: vi.fn().mockResolvedValue(rawRows),
+              }),
+            };
+          }
+
+          if (entity === Ad) {
+            return {
+              find: vi.fn().mockResolvedValue([
+                {
+                  id: 1,
+                  totalSpend: '999.00',
+                },
+              ]),
+            };
+          }
           return {
             createQueryBuilder: () => ({
-              innerJoin: vi.fn().mockReturnThis(),
               select: vi.fn().mockReturnThis(),
               addSelect: vi.fn().mockReturnThis(),
-              where: vi.fn().mockReturnThis(),
-              andWhere: vi.fn().mockReturnThis(),
-              groupBy: orderQuery.groupBy,
-              addGroupBy: orderQuery.addGroupBy,
-              getRawMany: vi.fn().mockResolvedValue(rawRows),
+              groupBy: vi.fn().mockReturnThis(),
+              getRawMany: vi.fn().mockResolvedValue([
+                {
+                  adId: '1',
+                  amount: '3.00',
+                },
+              ]),
             }),
           };
-        }
-
-        if (entity === Ad) {
-          return {
-            find: vi.fn().mockResolvedValue([
-              {
-                id: 1,
-                totalSpend: '999.00',
-              },
-            ]),
-          };
-        }
-        return {
-          createQueryBuilder: () => ({
-            select: vi.fn().mockReturnThis(),
-            addSelect: vi.fn().mockReturnThis(),
-            groupBy: vi.fn().mockReturnThis(),
-            getRawMany: vi.fn().mockResolvedValue([
-              {
-                adId: '1',
-                amount: entity === AdvertisingExpense ? '1.00' : '3.00',
-              },
-            ]),
-          }),
-        };
         },
       ),
     };
@@ -194,10 +192,10 @@ describe('AdsService', () => {
     expect(ad).toMatchObject({
       deliveredOrdersCount: 1,
       ordersProfit: '13.00',
-      totalSpend: '4.00',
-      manualAdvertisingSpend: '1.00',
+      totalSpend: '3.00',
       windsorAdvertisingSpend: '3.00',
-      netProfit: '9.00',
+      netProfit: '10.00',
     });
+    expect(ad).not.toHaveProperty('manualAdvertisingSpend');
   });
 });

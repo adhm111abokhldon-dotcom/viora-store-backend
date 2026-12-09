@@ -14,7 +14,6 @@ import { CloudinaryModule } from './cloudinary/cloudinary.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
 import { FinanceModule } from './finance/finance.module.js';
 import { ReportsModule } from './reports/reports.module.js';
-import { AdvertisingExpensesModule } from './advertising-expenses/advertising-expenses.module.js';
 import { AdvertisingPerformanceModule } from './advertising-performance/advertising-performance.module.js';
 
 @Module({
@@ -54,7 +53,6 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
     CloudinaryModule,
     FinanceModule,
     ReportsModule,
-    AdvertisingExpensesModule,
     AdvertisingPerformanceModule,
   ],
 
