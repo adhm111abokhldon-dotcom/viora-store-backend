@@ -5,11 +5,13 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 
 import { Ad } from '../../ads/entities/ad.entity.js';
 
 @Entity('advertising_expenses')
+@Index('IDX_ADVERTISING_EXPENSES_ADID_DATE', ['ad', 'date'])
 export class AdvertisingExpense {
   @PrimaryGeneratedColumn()
   id: number;
@@ -17,7 +19,7 @@ export class AdvertisingExpense {
   @Column()
   adId: number;
 
-  @ManyToOne(() => Ad)
+  @ManyToOne(() => Ad, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'adId' })
   ad: Ad;
 

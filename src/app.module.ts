@@ -37,7 +37,7 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
 
         autoLoadEntities: true,
 
-        synchronize: true,
+        synchronize: false,
         migrationsRun: true,
         migrations: [
           join(import.meta.dirname, 'database', 'migrations', '*.{js,ts}'),

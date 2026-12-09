@@ -1,5 +1,12 @@
 import { DataSource, DataSourceOptions } from 'typeorm';
+import { existsSync } from 'node:fs';
+import { loadEnvFile } from 'node:process';
 import { join } from 'path';
+
+const envFile = join(process.cwd(), '.env');
+if (existsSync(envFile)) {
+  loadEnvFile(envFile);
+}
 
 export const dataSourceOptions: DataSourceOptions = {
   type: 'postgres',
@@ -12,7 +19,7 @@ export const dataSourceOptions: DataSourceOptions = {
   entities: [join(process.cwd(), 'dist', '**', '*.entity.js')],
   migrations: [join(process.cwd(), 'dist', 'database', 'migrations', '*.js')],
 
-  migrationsRun: false,
+  migrationsRun: true,
   synchronize: false,
   logging: false,
 };

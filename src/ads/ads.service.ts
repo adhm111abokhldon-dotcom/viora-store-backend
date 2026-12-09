@@ -11,6 +11,11 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource, In } from 'typeorm';
 
 import { Ad } from './entities/ad.entity.js';
+import {
+  applyAdListFilters,
+  type AdListQuery,
+  validateAdListFilters,
+} from './ad-list.query.js';
 import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
@@ -449,6 +454,73 @@ export class AdsService {
     ]);
 
     return ads.map((ad) => this.attachMetrics(ad, metrics, spendMetrics));
+  }
+
+  async findPage(query: AdListQuery) {
+    if (!Number.isSafeInteger(query.page) || query.page < 1) {
+      throw new BadRequestException('Page must be a positive integer');
+    }
+    if (
+      !Number.isSafeInteger(query.limit) ||
+      query.limit < 1 ||
+      query.limit > 100
+    ) {
+      throw new BadRequestException('Limit must be between 1 and 100');
+    }
+    validateAdListFilters(query);
+
+    const repository = this.dataSource.getRepository(Ad);
+    const buildQuery = () => {
+      const builder = repository.createQueryBuilder('ad');
+      applyAdListFilters(builder, query);
+      return builder.orderBy('ad.createdAt', 'DESC').addOrderBy('ad.id', 'DESC');
+    };
+
+    const matchingIds = await buildQuery()
+      .select('ad.id', 'id')
+      .getRawMany<{ id: number | string }>();
+    const [pageResult, metrics, spendMetrics] = await Promise.all([
+      buildQuery()
+        .skip((query.page - 1) * query.limit)
+        .take(query.limit)
+        .getManyAndCount(),
+      this.getProfitMetricsByAd(),
+      this.getSpendMetricsByAd(),
+    ]);
+
+    const matchingAdIds = new Set(matchingIds.map(({ id }) => Number(id)));
+    let deliveredOrdersCount = 0;
+    let ordersProfitCents = 0;
+    let windsorSpendCents = 0;
+    for (const adId of matchingAdIds) {
+      const profit = metrics.get(adId);
+      const spend = spendMetrics.get(adId);
+      deliveredOrdersCount += profit?.deliveredOrdersCount ?? 0;
+      ordersProfitCents += profit?.ordersProfitCents ?? 0;
+      windsorSpendCents += spend?.windsorSpendCents ?? 0;
+    }
+
+    const [ads, total] = pageResult;
+    return {
+      data: ads.map((ad) => this.attachMetrics(ad, metrics, spendMetrics)),
+      meta: {
+        total,
+        page: query.page,
+        limit: query.limit,
+        totalPages: Math.ceil(total / query.limit),
+      },
+      summary: {
+        adCount: matchingAdIds.size,
+        deliveredOrdersCount,
+        ordersProfit: this.financeService.fromCents(ordersProfitCents),
+        totalSpend: this.financeService.fromCents(windsorSpendCents),
+        windsorAdvertisingSpend:
+          this.financeService.fromCents(windsorSpendCents),
+        netProfit: this.financeService.fromCents(
+          ordersProfitCents - windsorSpendCents,
+        ),
+      },
+    };
   }
 
   // GET ONE AD

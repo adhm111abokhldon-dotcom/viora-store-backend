@@ -2,8 +2,10 @@ import {
   BadRequestException,
   Body,
   Controller,
+  DefaultValuePipe,
   Get,
   Param,
+  ParseIntPipe,
   Patch,
   Query,
   UploadedFiles,
@@ -22,8 +24,23 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get()
-  findAll() {
-    return this.productsService.findAll();
+  findAll(
+    @Query('search') search?: string,
+    @Query('name') name?: string,
+    @Query('brand') brand?: string,
+    @Query('isAvailable') isAvailable?: string,
+    @Query('isVisible') isVisible?: string,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    return this.productsService.findAll({
+      search: search ?? name,
+      brand,
+      isAvailable: this.parseBooleanFilter('isAvailable', isAvailable),
+      isVisible: this.parseBooleanFilter('isVisible', isVisible),
+      page,
+      limit,
+    });
   }
 
   @Get('search')
@@ -33,7 +50,17 @@ export class ProductsController {
 
   @Get(':slug')
   findOne(@Param('slug') slug: string) {
-    return this.productsService.findOneBySlug(slug);
+    return this.productsService.findStorefrontProduct(slug);
+  }
+
+  private parseBooleanFilter(
+    name: string,
+    value: string | undefined,
+  ): boolean | undefined {
+    if (value === undefined) return undefined;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    throw new BadRequestException(`${name} must be true or false`);
   }
 
   @Patch(':slug')

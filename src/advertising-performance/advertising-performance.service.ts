@@ -3,6 +3,11 @@ import { DataSource } from 'typeorm';
 import type { SelectQueryBuilder } from 'typeorm';
 
 import { Ad } from '../ads/entities/ad.entity.js';
+import {
+  applyAdListFilters,
+  type AdListFilters,
+  validateAdListFilters,
+} from '../ads/ad-list.query.js';
 import { WindsorAdDailySpend } from '../ads/entities/windsor-ad-daily-spend.entity.js';
 import { FinanceService, OrderProductInput } from '../finance/finance.service.js';
 import { Order } from '../orders/entities/order.entity.js';
@@ -542,14 +547,130 @@ export class AdvertisingPerformanceService {
     range: ResolvedDateRange,
     page = 1,
     limit = 50,
+    adsPage = 1,
+    adsLimit = 20,
+    filters: AdListFilters = {},
   ) {
-    const ads = await this.dataSource.getRepository(Ad).find({
-      order: { createdAt: 'DESC' },
-    });
-    return Promise.all(
-      ads.map((ad) =>
-        this.getDailyPerformance(ad.id, range, page, limit),
-      ),
+    if (!Number.isSafeInteger(adsPage) || adsPage < 1) {
+      throw new BadRequestException('Ads page must be a positive integer');
+    }
+    if (
+      !Number.isSafeInteger(adsLimit) ||
+      adsLimit < 1 ||
+      adsLimit > 100
+    ) {
+      throw new BadRequestException('Ads limit must be between 1 and 100');
+    }
+    validateAdListFilters(filters);
+
+    const repository = this.dataSource.getRepository(Ad);
+    const buildQuery = () => {
+      const query = repository.createQueryBuilder('ad');
+      applyAdListFilters(query, filters);
+      return query.orderBy('ad.createdAt', 'DESC').addOrderBy('ad.id', 'DESC');
+    };
+    const [allAds, pageResult] = await Promise.all([
+      buildQuery().getMany(),
+      buildQuery()
+        .skip((adsPage - 1) * adsLimit)
+        .take(adsLimit)
+        .getManyAndCount(),
+    ]);
+
+    const performances = await Promise.all(
+      allAds.map((ad) => this.getDailyPerformance(ad.id, range, page, limit)),
     );
+    const [pageAds, total] = pageResult;
+    const pageAdIds = new Set(pageAds.map((ad) => ad.id));
+    const totals = {
+      linkedOrders: 0,
+      deliveredOrders: 0,
+      cancelledOrders: 0,
+      pendingOrders: 0,
+      productRevenueCents: 0,
+      productCostCents: 0,
+      actualDeliveryCostCents: 0,
+      deliveryChargedCents: 0,
+      profitBeforeAdvertisingCents: 0,
+      advertisingSpendCents: 0,
+      allocatedAdvertisingSpendCents: 0,
+      unallocatedAdvertisingSpendCents: 0,
+      netProfitAfterAdvertisingCents: 0,
+    };
+
+    for (const performance of performances) {
+      const summary = performance.summary;
+      totals.linkedOrders += summary.linkedOrders;
+      totals.deliveredOrders += summary.deliveredOrders;
+      totals.cancelledOrders += summary.cancelledOrders;
+      totals.pendingOrders += summary.pendingOrders;
+      totals.productRevenueCents += this.financeService.toCents(summary.productRevenue);
+      totals.productCostCents += this.financeService.toCents(summary.productCost);
+      totals.actualDeliveryCostCents += this.financeService.toCents(
+        summary.actualDeliveryCost,
+      );
+      totals.deliveryChargedCents += this.financeService.toCents(
+        summary.deliveryCharged,
+      );
+      totals.profitBeforeAdvertisingCents += this.financeService.toCents(
+        summary.profitBeforeAdvertising,
+      );
+      totals.advertisingSpendCents += this.financeService.toCents(
+        summary.advertisingSpend,
+      );
+      totals.allocatedAdvertisingSpendCents += this.financeService.toCents(
+        summary.allocatedAdvertisingSpend,
+      );
+      totals.unallocatedAdvertisingSpendCents += this.financeService.toCents(
+        summary.unallocatedAdvertisingSpend,
+      );
+      totals.netProfitAfterAdvertisingCents += this.financeService.toCents(
+        summary.netProfitAfterAdvertising,
+      );
+    }
+
+    return {
+      data: performances.filter((performance) =>
+        pageAdIds.has(performance.adId),
+      ),
+      meta: {
+        total,
+        page: adsPage,
+        limit: adsLimit,
+        totalPages: Math.ceil(total / adsLimit),
+      },
+      summary: {
+        adCount: total,
+        linkedOrders: totals.linkedOrders,
+        deliveredOrders: totals.deliveredOrders,
+        cancelledOrders: totals.cancelledOrders,
+        pendingOrders: totals.pendingOrders,
+        productRevenue: this.financeService.fromCents(
+          totals.productRevenueCents,
+        ),
+        productCost: this.financeService.fromCents(totals.productCostCents),
+        actualDeliveryCost: this.financeService.fromCents(
+          totals.actualDeliveryCostCents,
+        ),
+        deliveryCharged: this.financeService.fromCents(
+          totals.deliveryChargedCents,
+        ),
+        profitBeforeAdvertising: this.financeService.fromCents(
+          totals.profitBeforeAdvertisingCents,
+        ),
+        advertisingSpend: this.financeService.fromCents(
+          totals.advertisingSpendCents,
+        ),
+        allocatedAdvertisingSpend: this.financeService.fromCents(
+          totals.allocatedAdvertisingSpendCents,
+        ),
+        unallocatedAdvertisingSpend: this.financeService.fromCents(
+          totals.unallocatedAdvertisingSpendCents,
+        ),
+        netProfitAfterAdvertising: this.financeService.fromCents(
+          totals.netProfitAfterAdvertisingCents,
+        ),
+      },
+    };
   }
 }

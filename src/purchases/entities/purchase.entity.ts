@@ -4,11 +4,14 @@ import {
   Column,
   OneToMany,
   CreateDateColumn,
+  Index,
 } from 'typeorm';
 
 import { PurchaseItem } from './purchase-item.entity.js';
 
 @Entity('purchases')
+@Index('IDX_PURCHASES_REFERENCENUMBER', ['referenceNumber'])
+@Index('IDX_PURCHASES_PURCHASEDATE', ['purchaseDate'])
 export class Purchase {
   @PrimaryGeneratedColumn()
   id: number;

@@ -14,6 +14,17 @@ describe('AdsService', () => {
     groupBy: ReturnType<typeof vi.fn>;
     addGroupBy: ReturnType<typeof vi.fn>;
   };
+  let adListQuery: {
+    where: ReturnType<typeof vi.fn>;
+    andWhere: ReturnType<typeof vi.fn>;
+    select: ReturnType<typeof vi.fn>;
+    orderBy: ReturnType<typeof vi.fn>;
+    addOrderBy: ReturnType<typeof vi.fn>;
+    skip: ReturnType<typeof vi.fn>;
+    take: ReturnType<typeof vi.fn>;
+    getRawMany: ReturnType<typeof vi.fn>;
+    getManyAndCount: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(async () => {
     orderQuery = {
@@ -29,7 +40,30 @@ describe('AdsService', () => {
         deliveryCost: '4.00',
         productCosts: '5.00',
       },
+      {
+        adId: '2',
+        orderId: '9',
+        productSales: '10.00',
+        deliveryCharged: '0.00',
+        deliveryCost: '1.00',
+        productCosts: '2.00',
+      },
     ];
+    const ads = [
+      { id: 1, totalSpend: '999.00', adName: 'Serum ad' },
+      { id: 2, totalSpend: '999.00', adName: 'Cream ad' },
+    ];
+    adListQuery = {
+      where: vi.fn().mockReturnThis(),
+      andWhere: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      orderBy: vi.fn().mockReturnThis(),
+      addOrderBy: vi.fn().mockReturnThis(),
+      skip: vi.fn().mockReturnThis(),
+      take: vi.fn().mockReturnThis(),
+      getRawMany: vi.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]),
+      getManyAndCount: vi.fn().mockResolvedValue([[ads[0]], 2]),
+    };
     const dataSource = {
       getRepository: vi.fn(
         (
@@ -55,12 +89,8 @@ describe('AdsService', () => {
 
           if (entity === Ad) {
             return {
-              find: vi.fn().mockResolvedValue([
-                {
-                  id: 1,
-                  totalSpend: '999.00',
-                },
-              ]),
+              find: vi.fn().mockResolvedValue(ads),
+              createQueryBuilder: vi.fn(() => adListQuery),
             };
           }
           return {
@@ -72,6 +102,10 @@ describe('AdsService', () => {
                 {
                   adId: '1',
                   amount: '3.00',
+                },
+                {
+                  adId: '2',
+                  amount: '5.00',
                 },
               ]),
             }),
@@ -183,7 +217,8 @@ describe('AdsService', () => {
   });
 
   it('groups delivery fields for PostgreSQL and reconciles order profit', async () => {
-    const [ad] = await service.findAll();
+    const ads = await service.findAll();
+    const [ad] = ads;
 
     expect(orderQuery.groupBy).toHaveBeenCalledWith('a.id');
     expect(orderQuery.addGroupBy).toHaveBeenCalledWith('o.id');
@@ -197,5 +232,54 @@ describe('AdsService', () => {
       netProfit: '10.00',
     });
     expect(ad).not.toHaveProperty('manualAdvertisingSpend');
+  });
+
+  it('combines list filters and aggregates matching ads beyond the current page', async () => {
+    const result = await service.findPage({
+      search: 'serum',
+      status: 'active',
+      isActive: true,
+      campaignName: 'summer',
+      adSetName: 'retargeting',
+      page: 1,
+      limit: 1,
+    });
+
+    expect(adListQuery.where).toHaveBeenCalledWith(
+      expect.stringContaining('ad.adName ILIKE :search'),
+      { search: '%serum%' },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.status = :status',
+      { status: 'active' },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.isActive = :isActive',
+      { isActive: true },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.campaignName ILIKE :campaignName',
+      { campaignName: '%summer%' },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.adSetName ILIKE :adSetName',
+      { adSetName: '%retargeting%' },
+    );
+    expect(adListQuery.skip).toHaveBeenCalledWith(0);
+    expect(adListQuery.take).toHaveBeenCalledWith(1);
+    expect(result.data).toHaveLength(1);
+    expect(result.meta).toEqual({
+      total: 2,
+      page: 1,
+      limit: 1,
+      totalPages: 2,
+    });
+    expect(result.summary).toMatchObject({
+      adCount: 2,
+      deliveredOrdersCount: 2,
+      ordersProfit: '20.00',
+      totalSpend: '8.00',
+      netProfit: '12.00',
+    });
   });
 });

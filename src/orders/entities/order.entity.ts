@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   JoinColumn,
+  Index,
 } from 'typeorm';
 
 import { Ad } from '../../ads/entities/ad.entity.js';
@@ -15,6 +16,8 @@ import { OrderStatus } from '../enums/order-status.enum.js';
 import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 @Entity('orders')
+@Index('IDX_ORDERS_STATUS_DELIVEREDAT', ['status', 'deliveredAt'])
+@Index('IDX_ORDERS_ADID_STATUS', ['ad', 'status'])
 export class Order {
   @PrimaryGeneratedColumn()
   id: number;

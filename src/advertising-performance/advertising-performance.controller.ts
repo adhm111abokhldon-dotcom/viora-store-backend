@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   DefaultValuePipe,
   Get,
@@ -40,11 +41,37 @@ export class AdvertisingPerformanceController {
     @Query('to') to?: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit = 50,
+    @Query('adsPage', new DefaultValuePipe(1), ParseIntPipe) adsPage = 1,
+    @Query('adsLimit', new DefaultValuePipe(20), ParseIntPipe) adsLimit = 20,
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+    @Query('isActive') isActive?: string,
+    @Query('campaignName') campaignName?: string,
+    @Query('adSetName') adSetName?: string,
   ) {
     return this.advertisingPerformanceService.getAllAdsPerformance(
       resolveDateRange(range, from, to),
       page,
       limit,
+      adsPage,
+      adsLimit,
+      {
+        search,
+        status,
+        isActive: this.parseBooleanFilter('isActive', isActive),
+        campaignName,
+        adSetName,
+      },
     );
+  }
+
+  private parseBooleanFilter(
+    name: string,
+    value: string | undefined,
+  ): boolean | undefined {
+    if (value === undefined) return undefined;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    throw new BadRequestException(`${name} must be true or false`);
   }
 }

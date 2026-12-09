@@ -36,6 +36,7 @@ describe('AdvertisingPerformanceService', () => {
   let service: AdvertisingPerformanceService;
   let orderQuery: QueryBuilderMock;
   let windsorSpendQuery: QueryBuilderMock;
+  let adListQuery: QueryBuilderMock;
 
   beforeEach(async () => {
     orderQuery = new QueryBuilderMock([
@@ -85,6 +86,15 @@ describe('AdvertisingPerformanceService', () => {
     windsorSpendQuery = new QueryBuilderMock([
       { adId: 7, date: '2025-03-10', amount: '20.00' },
     ]);
+    adListQuery = new QueryBuilderMock([]);
+    adListQuery.getMany.mockResolvedValue([
+      { id: 7, adName: 'Serum ad' },
+      { id: 8, adName: 'Serum retargeting' },
+    ]);
+    adListQuery.getManyAndCount.mockResolvedValue([
+      [{ id: 7, adName: 'Serum ad' }],
+      2,
+    ]);
 
     const dataSource = {
       getRepository: vi.fn(
@@ -105,6 +115,7 @@ describe('AdvertisingPerformanceService', () => {
               id: 7,
               totalSpend: '0.00',
             }),
+            createQueryBuilder: () => adListQuery,
           };
         },
       ),
@@ -210,5 +221,56 @@ describe('AdvertisingPerformanceService', () => {
     expect(() =>
       resolveDateRange('custom', '2025-03-11', '2025-03-10'),
     ).toThrow(BadRequestException);
+  });
+
+  it('paginates matching ads without limiting period summaries', async () => {
+    const result = await service.getAllAdsPerformance(
+      resolveDateRange('custom', '2025-03-10', '2025-03-11'),
+      1,
+      50,
+      1,
+      1,
+      {
+        search: 'serum',
+        status: 'active',
+        isActive: true,
+        campaignName: 'summer',
+      },
+    );
+
+    expect(adListQuery.where).toHaveBeenCalledWith(
+      expect.stringContaining('ad.adName ILIKE :search'),
+      { search: '%serum%' },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.status = :status',
+      { status: 'active' },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.isActive = :isActive',
+      { isActive: true },
+    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith(
+      'ad.campaignName ILIKE :campaignName',
+      { campaignName: '%summer%' },
+    );
+    expect(adListQuery.skip).toHaveBeenCalledWith(0);
+    expect(adListQuery.take).toHaveBeenCalledWith(1);
+    expect(result.data).toHaveLength(1);
+    expect(result.meta).toEqual({
+      total: 2,
+      page: 1,
+      limit: 1,
+      totalPages: 2,
+    });
+    expect(result.summary).toMatchObject({
+      adCount: 2,
+      linkedOrders: 4,
+      deliveredOrders: 4,
+      productRevenue: '100.00',
+      advertisingSpend: '40.00',
+      profitBeforeAdvertising: '62.00',
+      netProfitAfterAdvertising: '22.00',
+    });
   });
 });
