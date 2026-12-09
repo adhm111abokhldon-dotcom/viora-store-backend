@@ -5,11 +5,15 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdsService } from './ads.service.js';
 import { AdsController } from './ads.controller.js';
 import { Ad } from './entities/ad.entity.js';
+import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
+import { FinanceModule } from '../finance/finance.module.js';
+import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 
 @Module({
   imports: [
     ConfigModule,
-    TypeOrmModule.forFeature([Ad]),
+    TypeOrmModule.forFeature([Ad, WindsorAdDailySpend, AdvertisingExpense]),
+    FinanceModule,
   ],
   controllers: [AdsController],
   providers: [AdsService],

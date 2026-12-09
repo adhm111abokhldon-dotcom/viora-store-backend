@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 
 import { Ad } from '../ads/entities/ad.entity.js';
+import { WindsorAdDailySpend } from '../ads/entities/windsor-ad-daily-spend.entity.js';
 import { AdvertisingExpense } from '../advertising-expenses/entities/advertising-expense.entity.js';
 import { resolveDateRange } from '../common/date-range.js';
 import { FinanceService } from '../finance/finance.service.js';
@@ -27,7 +28,7 @@ class QueryBuilderMock {
   take = vi.fn().mockReturnThis();
   getMany = vi.fn(async () => this.rows);
   getRawMany = vi.fn(async () => [
-    { status: OrderStatus.DELIVERED, count: '1' },
+    { status: OrderStatus.DELIVERED, count: '2' },
   ]);
   getManyAndCount = vi.fn(async () => [this.rows, this.rows.length]);
 }
@@ -36,12 +37,15 @@ describe('AdvertisingPerformanceService', () => {
   let service: AdvertisingPerformanceService;
   let orderQuery: QueryBuilderMock;
   let expenseQuery: QueryBuilderMock;
+  let windsorSpendQuery: QueryBuilderMock;
 
   beforeEach(async () => {
     orderQuery = new QueryBuilderMock([
       {
         id: 1,
-        createdAt: new Date('2025-03-10T12:00:00.000Z'),
+        createdAt: new Date('2025-03-09T12:00:00.000Z'),
+        deliveredAt: new Date('2025-03-10T12:00:00.000Z'),
+        confirmedAt: null,
         deliveryCost: '4.00',
         deliveryCharged: '2.00',
         items: [
@@ -54,19 +58,48 @@ describe('AdvertisingPerformanceService', () => {
           },
         ],
       },
+      {
+        id: 2,
+        createdAt: new Date('2025-03-10T12:00:00.000Z'),
+        deliveredAt: new Date('2025-03-11T12:00:00.000Z'),
+        confirmedAt: null,
+        deliveryCost: '5.00',
+        deliveryCharged: '3.00',
+        items: [
+          {
+            id: 2,
+            productId: 20,
+            quantity: 1,
+            unitCost: '10.00',
+            unitSalePrice: '30.00',
+          },
+        ],
+      },
     ]);
     expenseQuery = new QueryBuilderMock([
       { date: '2025-03-10', amount: '10.00' },
     ]);
+    windsorSpendQuery = new QueryBuilderMock([
+      { adId: 7, date: '2025-03-11', amount: '20.00' },
+    ]);
 
     const dataSource = {
       getRepository: vi.fn(
-        (entity: typeof Order | typeof AdvertisingExpense | typeof Ad) => {
+        (
+          entity:
+            | typeof Order
+            | typeof AdvertisingExpense
+            | typeof Ad
+            | typeof WindsorAdDailySpend,
+        ) => {
           if (entity === Order) {
             return { createQueryBuilder: () => orderQuery };
           }
           if (entity === AdvertisingExpense) {
             return { createQueryBuilder: () => expenseQuery };
+          }
+          if (entity === WindsorAdDailySpend) {
+            return { createQueryBuilder: () => windsorSpendQuery };
           }
           return {
             findOneBy: vi.fn().mockResolvedValue({
@@ -94,12 +127,15 @@ describe('AdvertisingPerformanceService', () => {
   it('calculates daily and summary profit with ad spend in cents', async () => {
     const result = await service.getDailyPerformance(
       7,
-      resolveDateRange('custom', '2025-03-10', '2025-03-10'),
+      resolveDateRange('custom', '2025-03-10', '2025-03-11'),
     );
 
     expect(result.dailyData[0]).toMatchObject({
       date: '2025-03-10',
       datedAdvertisingSpend: '10.00',
+      manualAdvertisingSpend: '10.00',
+      windsorAdvertisingSpend: '0.00',
+      advertisingSpend: '10.00',
       deliveredOrders: 1,
       productRevenue: '20.00',
       productCost: '5.00',
@@ -108,7 +144,29 @@ describe('AdvertisingPerformanceService', () => {
       profitBeforeAdvertising: '13.00',
       netProfitAfterAdvertising: '3.00',
     });
-    expect(result.summary.netProfitAfterAdvertising).toBe('3.00');
+    expect(result.dailyData[1]).toMatchObject({
+      date: '2025-03-11',
+      manualAdvertisingSpend: '0.00',
+      windsorAdvertisingSpend: '20.00',
+      advertisingSpend: '20.00',
+      deliveredOrders: 1,
+      productRevenue: '30.00',
+      profitBeforeAdvertising: '18.00',
+      netProfitAfterAdvertising: '-2.00',
+    });
+    expect(result.summary.netProfitAfterAdvertising).toBe('1.00');
+    expect(result.summary.allocatedAdvertisingSpend).toBe('30.00');
+    expect(result.products.map((product) => [
+      product.productId,
+      product.allocatedAdvertisingSpend,
+    ])).toEqual([
+      [10, '10.00'],
+      [20, '20.00'],
+    ]);
+    expect(result.linkedOrders[0]).toMatchObject({
+      creationDate: new Date('2025-03-09T12:00:00.000Z'),
+      deliveryDate: new Date('2025-03-10T12:00:00.000Z'),
+    });
     expect(orderQuery.andWhere.mock.calls).toEqual(
       expect.arrayContaining([
         [
@@ -117,8 +175,22 @@ describe('AdvertisingPerformanceService', () => {
         ],
         [
           'order.createdAt < :rangeEnd',
-          { rangeEnd: new Date('2025-03-10T22:00:00.000Z') },
+          { rangeEnd: new Date('2025-03-11T22:00:00.000Z') },
         ],
+        [
+          'COALESCE(order.deliveredAt, order.confirmedAt) >= :rangeStart',
+          { rangeStart: new Date('2025-03-09T22:00:00.000Z') },
+        ],
+        [
+          'COALESCE(order.deliveredAt, order.confirmedAt) < :rangeEnd',
+          { rangeEnd: new Date('2025-03-11T22:00:00.000Z') },
+        ],
+      ]),
+    );
+    expect(windsorSpendQuery.andWhere.mock.calls).toEqual(
+      expect.arrayContaining([
+        ['spend.date >= :fromDate', { fromDate: '2025-03-10' }],
+        ['spend.date <= :toDate', { toDate: '2025-03-11' }],
       ]),
     );
   });

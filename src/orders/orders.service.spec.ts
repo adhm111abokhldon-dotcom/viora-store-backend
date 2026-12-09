@@ -113,6 +113,51 @@ describe.skipIf(!hasDatabaseConfig)('OrdersService (integration)', () => {
     expect(order.deliveryCharged).toBe('0.00');
   });
 
+  it('sets deliveredAt when the order transitions to Delivered', async () => {
+    const order = await service.create({
+      customerName: 'Test Customer',
+      phone: '1234567890',
+      orderId: 'TEST-ORD-DEL',
+      address: 'Test Address',
+      items: [
+        { productId: testProductId, quantity: 1, unitSalePrice: 20.00 },
+      ],
+    });
+    testOrderIds.push(order.id);
+
+    const deliveredOrder = await service.deliver(order.id);
+
+    expect(deliveredOrder.status).toBe(OrderStatus.DELIVERED);
+    expect(deliveredOrder.deliveredAt).toBeInstanceOf(Date);
+    expect(deliveredOrder.confirmedAt).toBeNull();
+  });
+
+  it('keeps order item price and cost snapshots after catalog updates', async () => {
+    const order = await service.create({
+      customerName: 'Test Customer',
+      phone: '1234567890',
+      orderId: 'TEST-ORD-SNAPSHOT',
+      address: 'Test Address',
+      items: [
+        { productId: testProductId, quantity: 1, unitSalePrice: 18.00 },
+      ],
+    });
+    testOrderIds.push(order.id);
+
+    const productRepository = dataSource.getRepository(Product);
+    const product = await productRepository.findOneBy({ id: testProductId });
+    product!.costPrice = '99.00';
+    product!.defaultSalePrice = '99.00';
+    await productRepository.save(product!);
+
+    const reloadedOrder = await service.findOne(order.id);
+    expect(reloadedOrder.items[0]).toMatchObject({
+      unitCost: '10.00',
+      unitSalePrice: '18.00',
+    });
+  });
+
+
   it('cancelling a Pending order releases reserved inventory exactly once', async () => {
     const order = await service.create({
       customerName: 'Test Customer',
