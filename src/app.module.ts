@@ -36,7 +36,7 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
         database: configService.get<string>('DB_DATABASE'),
 
         autoLoadEntities: true,
-
+        
         synchronize: false,
         migrationsRun: true,
         migrations: [

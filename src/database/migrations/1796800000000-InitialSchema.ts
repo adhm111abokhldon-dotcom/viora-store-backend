@@ -22,7 +22,7 @@ function timestampColumn(name: string): TableColumnOptions {
     name,
     type: 'timestamp',
     isNullable: false,
-    default: () => 'now()',
+    default: 'now()',
   };
 }
 
@@ -148,7 +148,7 @@ export class InitialSchema1796800000000 implements MigrationInterface {
             type: 'varchar',
             length: '20',
             isNullable: false,
-            default: 'active',
+            default: "'active'",
           },
           {
             name: 'externalAdId',
@@ -363,7 +363,7 @@ export class InitialSchema1796800000000 implements MigrationInterface {
             type: 'enum',
             enum: ['pending', 'delivered', 'cancelled'],
             isNullable: false,
-            default: 'pending',
+            default: "'pending'",
           },
           {
             name: 'totalAmount',

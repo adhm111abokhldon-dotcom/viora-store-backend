@@ -8,10 +8,11 @@ async function bootstrap() {
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
+      
     }),
   );
   app.setGlobalPrefix('api');
-  app.enableCors({ origin: 'http://localhost:4000' });
+  app.enableCors({ origin: 'http://localhost:3000' });
   await app.listen(4000);
 }
 void bootstrap();
