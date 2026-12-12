@@ -17,7 +17,9 @@ export const dataSourceOptions: DataSourceOptions = {
   database: process.env.DB_DATABASE ?? 'viora_store',
 
   entities: [join(process.cwd(), 'dist', '**', '*.entity.js')],
-  migrations: [join(process.cwd(), 'dist', 'database', 'migrations', '*.js')],
+  migrations: [
+    join(process.cwd(), 'dist', 'database', 'migrations', '!(*.spec).js'),
+  ],
 
   migrationsRun: true,
   synchronize: false,

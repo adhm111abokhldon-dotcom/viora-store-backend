@@ -1,9 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 
-import {
-  formatDateInTimeZone,
-  resolveDateRange,
-} from './date-range.js';
+import { formatDateInTimeZone, resolveDateRange } from './date-range.js';
 
 describe('shared date ranges', () => {
   const now = new Date('2026-12-07T08:00:00.000Z');
@@ -13,6 +10,7 @@ describe('shared date ranges', () => {
     ['yesterday', '2026-12-06', '2026-12-06'],
     ['last-7-days', '2026-12-01', '2026-12-07'],
     ['last-30-days', '2026-11-08', '2026-12-07'],
+    ['month-to-date', '2026-12-01', '2026-12-07'],
     ['this-month', '2026-12-01', '2026-12-07'],
     ['last-month', '2026-11-01', '2026-11-30'],
   ])('resolves %s in Beirut time', (preset, fromDate, toDate) => {
@@ -21,26 +19,21 @@ describe('shared date ranges', () => {
     expect(range.fromDate).toBe(fromDate);
     expect(range.toDate).toBe(toDate);
     expect(formatDateInTimeZone(range.fromInclusive!)).toBe(fromDate);
-    expect(formatDateInTimeZone(new Date(range.toExclusive!.getTime() - 1))).toBe(
-      toDate,
-    );
+    expect(
+      formatDateInTimeZone(new Date(range.toExclusive!.getTime() - 1)),
+    ).toBe(toDate);
   });
 
   it('uses inclusive custom dates with an exclusive next-day boundary', () => {
-    const range = resolveDateRange(
-      'custom',
-      '2026-03-29',
-      '2026-03-29',
-      now,
-    );
+    const range = resolveDateRange('custom', '2026-03-29', '2026-03-29', now);
 
     expect(formatDateInTimeZone(range.fromInclusive!)).toBe('2026-03-29');
     expect(
       formatDateInTimeZone(new Date(range.toExclusive!.getTime() - 1)),
     ).toBe('2026-03-29');
-    expect(
-      range.toExclusive!.getTime() - range.fromInclusive!.getTime(),
-    ).toBe(23 * 60 * 60 * 1000);
+    expect(range.toExclusive!.getTime() - range.fromInclusive!.getTime()).toBe(
+      23 * 60 * 60 * 1000,
+    );
   });
 
   it('rejects invalid and incomplete custom ranges', () => {

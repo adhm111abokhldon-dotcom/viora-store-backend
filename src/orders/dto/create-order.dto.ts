@@ -6,7 +6,7 @@ import {
   IsInt,
   IsArray,
   ValidateNested,
-  IsOptional,
+  ValidateIf,
   Min,
   MaxLength,
 } from 'class-validator';
@@ -46,17 +46,17 @@ export class CreateOrderDto {
   @IsNotEmpty()
   address: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   deliveryCost?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   deliveryCharged?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @IsPositive()
   adId?: number;

@@ -4,8 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 
-import { EntityManager } from 'typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { Product } from '../products/entities/product.entity.js';
 import {
   InventoryMovement,
@@ -42,19 +41,19 @@ export class InventoryService {
       productNumber: product.productNumber,
       stockQuantity: product.stockQuantity,
       isAvailable: product.isAvailable,
-      stockStatus: product.stockQuantity <= 0
-        ? 'out_of_stock'
-        : product.stockQuantity <= 10
-          ? 'low_stock'
-          : 'in_stock',
+      stockStatus:
+        product.stockQuantity <= 0
+          ? 'out_of_stock'
+          : product.stockQuantity <= 10
+            ? 'low_stock'
+            : 'in_stock',
     }));
   }
 
   async getMovements(productId?: number, page = 1, limit = 20) {
     const safePage = Number.isSafeInteger(page) && page > 0 ? page : 1;
-    const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
-      ? limit
-      : 20;
+    const safeLimit =
+      Number.isSafeInteger(limit) && limit >= 1 && limit <= 100 ? limit : 20;
     const repository = this.dataSource.getRepository(InventoryMovement);
     const where = productId ? { productId } : {};
     const [data, total] = await repository.findAndCount({
@@ -91,7 +90,31 @@ export class InventoryService {
     });
   }
 
-  async changeStock(manager: EntityManager, params: ChangeStockParams) {
+  // Acquire the complete set before changing any product, including unchanged
+  // lines whose current cost is needed for a new snapshot.
+  async lockProducts(manager: EntityManager, ids: Iterable<number>) {
+    const unique = Array.from(new Set(ids));
+    if (!unique.length) return new Map<number, Product>();
+    const rows = await manager
+      .getRepository(Product)
+      .createQueryBuilder('product')
+      .where('product.id IN (:...ids)', { ids: unique })
+      .orderBy('product.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+    const products = new Map(rows.map((product) => [product.id, product]));
+    for (const id of unique) {
+      if (!products.has(id))
+        throw new NotFoundException(`Product ${id} not found`);
+    }
+    return products;
+  }
+
+  async changeStock(
+    manager: EntityManager,
+    params: ChangeStockParams,
+    lockedProduct?: Product,
+  ) {
     const { productId, quantityChange, type, referenceId, reason } = params;
 
     if (!Number.isInteger(quantityChange) || quantityChange === 0) {
@@ -100,35 +123,26 @@ export class InventoryService {
       );
     }
 
-    // 1. Get product and lock its database row
     const productRepository = manager.getRepository(Product);
+    const product =
+      lockedProduct ??
+      (await this.lockProducts(manager, [productId])).get(productId)!;
+    if (product.id !== productId)
+      throw new Error('Stock change product mismatch');
 
-    const product = await productRepository.findOne({
-      where: { id: productId },
-      lock: { mode: 'pessimistic_write' },
-    });
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
-    }
-
-    // 2. Calculate the new stock quantity
     const newStock = product.stockQuantity + quantityChange;
 
-    // 3. Prevent negative stock
     if (newStock < 0) {
       throw new BadRequestException(
-        `Insufficient stock for product ${product.name}`,
+        `Insufficient stock for product ${product.name}: available ${product.stockQuantity}, requested ${-quantityChange}`,
       );
     }
 
-    // 4. Update product stock
     product.stockQuantity = newStock;
     product.isAvailable = newStock > 0;
 
     await productRepository.save(product);
 
-    // 5. Record the inventory movement
     const movementRepository = manager.getRepository(InventoryMovement);
 
     const movement = movementRepository.create({

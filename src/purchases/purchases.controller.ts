@@ -57,6 +57,13 @@ export class PurchasesController {
       throw new BadRequestException('Invalid purchase data JSON.');
     }
 
+    if (
+      !parsedData ||
+      typeof parsedData !== 'object' ||
+      Array.isArray(parsedData)
+    ) {
+      throw new BadRequestException('Expected a purchase object');
+    }
     const dto = plainToInstance(CreatePurchaseDto, parsedData);
 
     const errors = await validate(dto, {

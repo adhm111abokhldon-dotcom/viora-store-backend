@@ -37,22 +37,33 @@ function parseDateOnly(value: string): string {
   return value;
 }
 
-function shiftDate(value: string, days: number): string {
+export function shiftDate(value: string, days: number): string {
   const date = new Date(`${parseDateOnly(value)}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
+const calendar = new Intl.DateTimeFormat('en-US', {
+  timeZone: REPORTING_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export function formatDateInTimeZone(
   date: Date,
   timeZone = REPORTING_TIME_ZONE,
 ): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
+  const formatter =
+    timeZone === REPORTING_TIME_ZONE
+      ? calendar
+      : new Intl.DateTimeFormat('en-US', {
+          timeZone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        });
+  const parts = formatter.formatToParts(date);
   const values = Object.fromEntries(
     parts.map(({ type, value }) => [type, value]),
   );
@@ -60,7 +71,7 @@ export function formatDateInTimeZone(
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-function firstInstantOfDate(value: string): Date {
+export function firstInstantOfDate(value: string): Date {
   const target = parseDateOnly(value);
   const targetUtc = new Date(`${target}T00:00:00.000Z`).getTime();
   let low = targetUtc - 48 * 60 * 60 * 1000;
@@ -101,12 +112,15 @@ export function resolveDateRange(
     'last-7-days': 'last-7-days',
     'last-30-days': 'last-30-days',
     'this-month': 'this-month',
+    'month-to-date': 'this-month',
+    'custom-range': 'custom',
     thismonth: 'this-month',
     'last-month': 'last-month',
     lastmonth: 'last-month',
     custom: 'custom',
   };
-  const preset = aliases[range];
+  const key = range.trim().toLowerCase().replace(/\s+/g, '-');
+  const preset = Object.hasOwn(aliases, key) ? aliases[key] : undefined;
 
   if (!preset) {
     throw new BadRequestException(`Unsupported report range: ${range}`);
@@ -181,8 +195,6 @@ export function resolveDateRange(
     fromDate,
     toDate,
     fromInclusive: fromDate ? firstInstantOfDate(fromDate) : null,
-    toExclusive: toDate
-      ? firstInstantOfDate(shiftDate(toDate, 1))
-      : null,
+    toExclusive: toDate ? firstInstantOfDate(shiftDate(toDate, 1)) : null,
   };
 }

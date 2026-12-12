@@ -41,6 +41,11 @@ export class AdsController {
     });
   }
 
+  @Get('sync-status')
+  syncStatus() {
+    return this.adsService.syncStatus();
+  }
+
   @Get(':id')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.adsService.findOne(id);

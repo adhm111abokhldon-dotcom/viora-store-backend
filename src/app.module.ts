@@ -20,29 +20,46 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
     }),
 
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
 
-      useFactory: (configService: ConfigService) => ({
-        type: 'postgres',
+      useFactory: (configService: ConfigService) => {
+        const env = configService.get<string>('NODE_ENV');
+        // Keep the local development workflow, default other runs to migrations.
+        const localSync =
+          env === 'development' ||
+          (!env &&
+            ['start', 'start:dev', 'start:debug'].includes(
+              process.env.npm_lifecycle_event ?? '',
+            ));
+        return {
+          type: 'postgres',
 
-        host: configService.get<string>('DB_HOST'),
-        port: configService.get<number>('DB_PORT'),
-        username: configService.get<string>('DB_USERNAME'),
-        password: configService.get<string>('DB_PASSWORD'),
-        database: configService.get<string>('DB_DATABASE'),
+          host: configService.get<string>('DB_HOST'),
+          port: configService.get<number>('DB_PORT'),
+          username: configService.get<string>('DB_USERNAME'),
+          password: configService.get<string>('DB_PASSWORD'),
+          database: configService.get<string>('DB_DATABASE'),
 
-        autoLoadEntities: true,
-        
-        synchronize: false,
-        migrationsRun: true,
-        migrations: [
-          join(import.meta.dirname, 'database', 'migrations', '*.{js,ts}'),
-        ],
-      }),
+          autoLoadEntities: true,
+
+          extra: { options: '-c timezone=UTC' },
+          synchronize: localSync,
+          migrationsRun: !localSync,
+          migrations: [
+            join(
+              import.meta.dirname,
+              'database',
+              'migrations',
+              '!(*.spec).{js,ts}',
+            ),
+          ],
+        };
+      },
     }),
 
     ProductsModule,

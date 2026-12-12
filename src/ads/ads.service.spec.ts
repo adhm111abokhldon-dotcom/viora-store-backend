@@ -31,24 +31,6 @@ describe('AdsService', () => {
       groupBy: vi.fn().mockReturnThis(),
       addGroupBy: vi.fn().mockReturnThis(),
     };
-    const rawRows = [
-      {
-        adId: '1',
-        orderId: '8',
-        productSales: '20.00',
-        deliveryCharged: '2.00',
-        deliveryCost: '4.00',
-        productCosts: '5.00',
-      },
-      {
-        adId: '2',
-        orderId: '9',
-        productSales: '10.00',
-        deliveryCharged: '0.00',
-        deliveryCost: '1.00',
-        productCosts: '2.00',
-      },
-    ];
     const ads = [
       { id: 1, totalSpend: '999.00', adName: 'Serum ad' },
       { id: 2, totalSpend: '999.00', adName: 'Cream ad' },
@@ -65,13 +47,12 @@ describe('AdsService', () => {
       getManyAndCount: vi.fn().mockResolvedValue([[ads[0]], 2]),
     };
     const dataSource = {
+      query: vi.fn().mockResolvedValue([
+        { adId: 1, count: '1', profit: '13.00' },
+        { adId: 2, count: '1', profit: '7.00' },
+      ]),
       getRepository: vi.fn(
-        (
-          entity:
-            | typeof Ad
-            | typeof Order
-            | typeof WindsorAdDailySpend,
-        ) => {
+        (entity: typeof Ad | typeof Order | typeof WindsorAdDailySpend) => {
           if (entity === Order) {
             return {
               createQueryBuilder: () => ({
@@ -82,7 +63,7 @@ describe('AdsService', () => {
                 andWhere: vi.fn().mockReturnThis(),
                 groupBy: orderQuery.groupBy,
                 addGroupBy: orderQuery.addGroupBy,
-                getRawMany: vi.fn().mockResolvedValue(rawRows),
+                getQueryAndParameters: vi.fn(() => ['SELECT ...', []]),
               }),
             };
           }
@@ -98,6 +79,7 @@ describe('AdsService', () => {
               select: vi.fn().mockReturnThis(),
               addSelect: vi.fn().mockReturnThis(),
               groupBy: vi.fn().mockReturnThis(),
+              andWhere: vi.fn().mockReturnThis(),
               getRawMany: vi.fn().mockResolvedValue([
                 {
                   adId: '1',
@@ -134,19 +116,20 @@ describe('AdsService', () => {
     it('requests daily spend and upserts separate dated records', async () => {
       const adRepository = {
         upsert: vi.fn().mockResolvedValue(undefined),
-        find: vi.fn().mockResolvedValue([
-          { id: 1, externalAdId: 'ad-1' },
-        ]),
+        find: vi.fn().mockResolvedValue([{ id: 1, externalAdId: 'ad-1' }]),
       };
       const dailySpendRepository = {
         upsert: vi.fn().mockResolvedValue(undefined),
       };
       const transactionManager = {
-        getRepository: vi.fn((entity: typeof Ad | typeof WindsorAdDailySpend) =>
-          entity === Ad ? adRepository : dailySpendRepository,
+        query: vi.fn().mockResolvedValue([{ applied: '1' }]),
+        getRepository: vi.fn(
+          (entity: typeof Ad | typeof WindsorAdDailySpend) =>
+            entity === Ad ? adRepository : dailySpendRepository,
         ),
       };
       const dataSource = {
+        query: vi.fn().mockResolvedValue([{ issued: '1' }]),
         transaction: vi.fn(
           async (callback: (manager: typeof transactionManager) => unknown) =>
             callback(transactionManager),
@@ -203,7 +186,12 @@ describe('AdsService', () => {
       const requestUrl = new URL(fetchMock.mock.calls[0][0] as URL);
       expect(requestUrl.searchParams.get('fields')).toContain('date');
       expect(adRepository.upsert).toHaveBeenCalledWith(
-        [expect.objectContaining({ externalAdId: 'ad-1', totalSpend: '10.00' })],
+        [
+          expect.objectContaining({
+            externalAdId: 'ad-1',
+            totalSpend: '10.00',
+          }),
+        ],
         ['externalAdId'],
       );
       expect(dailySpendRepository.upsert).toHaveBeenCalledWith(
@@ -249,10 +237,9 @@ describe('AdsService', () => {
       expect.stringContaining('ad.adName ILIKE :search'),
       { search: '%serum%' },
     );
-    expect(adListQuery.andWhere).toHaveBeenCalledWith(
-      'ad.status = :status',
-      { status: 'active' },
-    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith('ad.status = :status', {
+      status: 'active',
+    });
     expect(adListQuery.andWhere).toHaveBeenCalledWith(
       'ad.isActive = :isActive',
       { isActive: true },

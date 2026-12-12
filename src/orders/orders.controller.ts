@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -41,13 +42,28 @@ export class OrdersController {
     return this.ordersService.update(id, updateOrderDto);
   }
 
+  private ensureNoEdits(body?: Record<string, unknown>) {
+    if (body && Object.keys(body).length)
+      throw new BadRequestException(
+        'Send order changes separately from this action',
+      );
+  }
+
   @Patch(':id/deliver')
-  deliver(@Param('id', ParseIntPipe) id: number) {
+  deliver(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body?: Record<string, unknown>,
+  ) {
+    this.ensureNoEdits(body);
     return this.ordersService.deliver(id);
   }
 
   @Patch(':id/cancel')
-  cancel(@Param('id', ParseIntPipe) id: number) {
+  cancel(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body?: Record<string, unknown>,
+  ) {
+    this.ensureNoEdits(body);
     return this.ordersService.cancel(id);
   }
 }

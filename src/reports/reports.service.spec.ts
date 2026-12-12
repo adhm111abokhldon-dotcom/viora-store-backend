@@ -38,7 +38,9 @@ describe('ReportsService', () => {
     deliveredOrdersQuery = new QueryBuilderMock([
       {
         orderId: '4',
-        createdAt: new Date('2025-03-10T12:00:00.000Z'),
+        isPaymentReceived: false,
+        totalAmount: '22.00',
+        deliveredAt: new Date('2025-03-10T12:00:00.000Z'),
         status: OrderStatus.DELIVERED,
         deliveryCost: '4.00',
         deliveryCharged: '2.00',
@@ -91,7 +93,7 @@ describe('ReportsService', () => {
     service = module.get<ReportsService>(ReportsService);
   });
 
-  it('uses createdAt order scope and allocates period Windsor spend once', async () => {
+  it('uses createdAt cohorts, deliveredAt financials and allocates period Windsor spend once', async () => {
     const range = resolveDateRange('custom', '2025-03-10', '2025-03-11');
     const result = await service.getSummary(range);
 
@@ -110,29 +112,22 @@ describe('ReportsService', () => {
       unallocatedAdvertisingSpend: '5.00',
       netProfitAfterAdvertising: '-12.00',
     });
-    expect(result.dateBasis).toBe('createdAt');
+    expect(result.dateBasis).toBe('deliveredAt');
+    expect(result.orderStatusDateBasis).toBe('createdAt');
+    expect(result.summary.grossUnreceivedAmount).toBe('22.00');
     expect(statusQuery.andWhere.mock.calls).toEqual(
       expect.arrayContaining([
-        [
-          'order.createdAt >= :rangeStart',
-          { rangeStart: range.fromInclusive },
-        ],
-        [
-          'order.createdAt < :rangeEnd',
-          { rangeEnd: range.toExclusive },
-        ],
+        ['order.createdAt >= :rangeStart', { rangeStart: range.fromInclusive }],
+        ['order.createdAt < :rangeEnd', { rangeEnd: range.toExclusive }],
       ]),
     );
     expect(deliveredOrdersQuery.andWhere.mock.calls).toEqual(
       expect.arrayContaining([
         [
-          'order.createdAt >= :rangeStart',
+          'order.deliveredAt >= :rangeStart',
           { rangeStart: range.fromInclusive },
         ],
-        [
-          'order.createdAt < :rangeEnd',
-          { rangeEnd: range.toExclusive },
-        ],
+        ['order.deliveredAt < :rangeEnd', { rangeEnd: range.toExclusive }],
       ]),
     );
   });
@@ -154,9 +149,7 @@ describe('ReportsService', () => {
       unallocatedAdvertisingSpend: '25.00',
       deliveredOrders: 0,
     });
-    expect(
-      Number(result.summary.advertisingSpend),
-    ).toBe(
+    expect(Number(result.summary.advertisingSpend)).toBe(
       Number(result.summary.allocatedAdvertisingSpend) +
         Number(result.summary.unallocatedAdvertisingSpend),
     );

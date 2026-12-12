@@ -18,6 +18,7 @@ import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 @Entity('orders')
 @Index('IDX_ORDERS_STATUS_DELIVEREDAT', ['status', 'deliveredAt'])
 @Index('IDX_ORDERS_ADID_STATUS', ['ad', 'status'])
+@Index('IDX_ORDERS_CREATED', ['createdAt', 'id'])
 export class Order {
   @PrimaryGeneratedColumn()
   id: number;
@@ -93,9 +94,7 @@ export class Order {
   @JoinColumn({ name: 'adId' })
   ad: Ad | null;
 
-  @OneToMany(() => OrderItem, (item) => item.order, {
-    cascade: true,
-  })
+  @OneToMany(() => OrderItem, (item) => item.order)
   items: OrderItem[];
 
   @CreateDateColumn()

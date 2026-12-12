@@ -4,6 +4,7 @@ import {
   IsDateString,
   IsNumber,
   IsOptional,
+  ValidateIf,
   IsString,
   MaxLength,
   Min,
@@ -18,14 +19,14 @@ export class CreatePurchaseDto {
   @MaxLength(150)
   supplierName: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   purchaseDate: string;
 
   @IsOptional()
   @IsString()
   notes?: string | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

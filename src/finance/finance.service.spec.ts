@@ -20,6 +20,7 @@ describe('FinanceService', () => {
     });
 
     it('handles rounding correctly', () => {
+      expect(service.toCents('1.005')).toBe(101);
       expect(service.toCents('0.005')).toBe(1); // rounds up
       expect(service.toCents('0.004')).toBe(0); // rounds down
     });
@@ -32,8 +33,8 @@ describe('FinanceService', () => {
           { unitSalePrice: '18.00', quantity: 2, unitCost: '6.00' },
           { unitSalePrice: '15.00', quantity: 1, unitCost: '5.00' },
         ],
-        5.00, // deliveryCharged
-        4.00, // deliveryCost
+        5.0, // deliveryCharged
+        4.0, // deliveryCost
       );
 
       expect(result.productSalesCents).toBe(5100); // 18*2 + 15*1 = 51
@@ -72,7 +73,7 @@ describe('FinanceService', () => {
   });
 
   describe('allocateOrderProducts', () => {
-    it('allocates delivery proportionally and reconciles customer delivery charges', () => {
+    it('allocates delivery by unit and reconciles customer delivery charges', () => {
       const products = service.allocateOrderProducts(
         [
           {
@@ -94,10 +95,9 @@ describe('FinanceService', () => {
         500,
       );
 
-      expect(products.map((product) => product.allocatedDeliveryCostCents)).toEqual([
-        267,
-        133,
-      ]);
+      expect(
+        products.map((product) => product.allocatedDeliveryCostCents),
+      ).toEqual([267, 133]);
       expect(
         products.reduce(
           (total, product) => total + product.allocatedDeliveryChargedCents,
@@ -110,6 +110,39 @@ describe('FinanceService', () => {
           0,
         ),
       ).toBe(2000);
+    });
+
+    it('gives the remainder cents to the first units in numeric product order regardless of sale price', () => {
+      const items = [
+        {
+          productId: 10,
+          productName: 'A',
+          quantity: 1,
+          unitSalePrice: 100,
+          unitCost: 1,
+        },
+        {
+          productId: 2,
+          productName: 'B',
+          quantity: 2,
+          unitSalePrice: 0,
+          unitCost: 3,
+        },
+      ];
+      const products = service.allocateOrderProducts(items, 401, 100);
+      expect(
+        products.map((p) => [
+          p.productId,
+          p.allocatedDeliveryCostCents,
+          p.allocatedDeliveryChargedCents,
+        ]),
+      ).toEqual([
+        ['2', 268, 67],
+        ['10', 133, 33],
+      ]);
+      expect(service.allocateOrderProducts(items.reverse(), 401, 100)).toEqual(
+        products,
+      );
     });
 
     it('aggregates duplicate product lines and handles zero product revenue', () => {
@@ -143,14 +176,15 @@ describe('FinanceService', () => {
 
   describe('allocateAdvertisingSpend', () => {
     it('allocates equally across distinct products', () => {
-      const { allocationByOrder, unallocatedCents } = service.allocateAdvertisingSpend(
-        9000, // $90.00
-        [
-          { orderId: 1, productIds: ['p1', 'p2'] },
-          { orderId: 2, productIds: ['p3'] },
-          { orderId: 3, productIds: ['p1', 'p3'] },
-        ],
-      );
+      const { allocationByOrder, unallocatedCents } =
+        service.allocateAdvertisingSpend(
+          9000, // $90.00
+          [
+            { orderId: 1, productIds: ['p1', 'p2'] },
+            { orderId: 2, productIds: ['p3'] },
+            { orderId: 3, productIds: ['p1', 'p3'] },
+          ],
+        );
 
       // 3 distinct products: p1, p2, p3
       // Each gets $30 (3000 cents)
@@ -173,30 +207,30 @@ describe('FinanceService', () => {
     });
 
     it('returns unallocated when no orders', () => {
-      const { allocationByOrder, unallocatedCents } = service.allocateAdvertisingSpend(
-        9000,
-        [],
-      );
+      const { allocationByOrder, unallocatedCents } =
+        service.allocateAdvertisingSpend(9000, []);
 
       expect(allocationByOrder.size).toBe(0);
       expect(unallocatedCents).toBe(9000);
     });
 
     it('handles single product single order', () => {
-      const { allocationByOrder, unallocatedCents } = service.allocateAdvertisingSpend(
-        1000, // $10.00
-        [{ orderId: 1, productIds: ['p1'] }],
-      );
+      const { allocationByOrder, unallocatedCents } =
+        service.allocateAdvertisingSpend(
+          1000, // $10.00
+          [{ orderId: 1, productIds: ['p1'] }],
+        );
 
       expect(allocationByOrder.get(1)).toBe(1000);
       expect(unallocatedCents).toBe(0);
     });
 
     it('handles spend with no eligible orders (unallocated)', () => {
-      const { allocationByOrder, unallocatedCents } = service.allocateAdvertisingSpend(
-        5000, // $50.00
-        [{ orderId: 1, productIds: [] }],
-      );
+      const { allocationByOrder, unallocatedCents } =
+        service.allocateAdvertisingSpend(
+          5000, // $50.00
+          [{ orderId: 1, productIds: [] }],
+        );
 
       expect(allocationByOrder.size).toBe(0);
       expect(unallocatedCents).toBe(5000);
@@ -204,14 +238,12 @@ describe('FinanceService', () => {
 
     it('distributes remainder cents evenly', () => {
       // $10.01 across 3 products -> $3.34, $3.34, $3.33
-      const { allocationByOrder, unallocatedCents } = service.allocateAdvertisingSpend(
-        1001,
-        [
+      const { allocationByOrder, unallocatedCents } =
+        service.allocateAdvertisingSpend(1001, [
           { orderId: 1, productIds: ['p1'] },
           { orderId: 2, productIds: ['p2'] },
           { orderId: 3, productIds: ['p3'] },
-        ],
-      );
+        ]);
 
       expect(allocationByOrder.get(1)).toBe(334);
       expect(allocationByOrder.get(2)).toBe(334);

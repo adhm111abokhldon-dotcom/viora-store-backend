@@ -1,6 +1,6 @@
 # Database Schema
 
-Production migrations are mandatory; `synchronize` is disabled.
+Production and test use migrations with schema synchronization disabled. Local development retains the existing schema synchronization setting. The application uses UTC for timestamp storage. Verify the historical time convention before interpreting older timestamp columns. No historical timestamps are converted.
 
 ## Products
 
@@ -34,4 +34,8 @@ Production migrations are mandatory; `synchronize` is disabled.
 
 ## Migration Behavior
 
-`1796800000000-InitialSchema` creates the initial schema. `1796800000001-InventoryReasonAndAdjustment` adds `reason` and the `manual_adjustment` enum value. Existing databases run migrations in order. Rollback of the new migration removes `reason`; PostgreSQL leaves the enum value available.
+`1796800000000-InitialSchema` creates the initial schema. `1796800000001-InventoryReasonAndAdjustment` adds `reason` and the `manual_adjustment` enum value. Existing databases run migrations in order. Rolling back the second migration removes `reason` and leaves the enum value available.
+
+`1796800000002-WindsorSyncAndLineIndexes` creates `windsor_sync_state` with one row for the configured source. `issued` and `applied` track request order, `lastSyncedAt` and `coverage` describe the last accepted response. The migration indexes order lines by order ID, purchase lines by purchase ID and by product/purchase, and orders by creation time and ID. Rolling it back removes those indexes and the sync marker. Historical spend remains intact.
+
+[Audit mismatched order totals](audit-order-totals.sql) runs a single SELECT. A confirmed total mismatch does not establish its cause. Candidate IDs and matching positive movements are review clues only. Verify the original invoice and movement history before any manual correction.

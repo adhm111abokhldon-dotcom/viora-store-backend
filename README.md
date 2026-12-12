@@ -23,7 +23,9 @@
 
 ## Description
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Viora Store uses NestJS, TypeORM and PostgreSQL. See the [API reference](docs/api-reference.md), [business rules](docs/business-logic.md), [database schema](docs/database-schema.md) and [frontend handoff](docs/frontend-handoff.md).
+
+Use `NODE_ENV=production` for migrations in deployed environments. Local development uses schema synchronization with `NODE_ENV=development` or when running `npm start`, `start:dev` or `start:debug` without a configured environment. Keep those commands pointed at a development database.
 
 ## Project setup
 
@@ -45,6 +47,19 @@ $ npm run start:prod
 ```
 
 ## Run tests
+
+Both Vitest commands use UTC timestamps. Database suites require an explicit disposable local PostgreSQL database. Tests ignore the application `.env`, run migrations on startup and mock external services. The API suite truncates application tables between cases. Run the suites sequentially.
+
+Set these variables in a test-only shell with the appropriate local credentials and a new database named `viora_test_<suffix>`. Without the opt-in, database suites are skipped.
+
+```powershell
+$env:VIORA_TEST_DB = '1'
+$env:DB_HOST = '127.0.0.1'
+$env:DB_PORT = '5432'
+$env:DB_DATABASE = 'viora_test_local'
+$env:DB_USERNAME = 'viora_test'
+$env:DB_PASSWORD = '<local test password>'
+```
 
 ```bash
 # unit tests

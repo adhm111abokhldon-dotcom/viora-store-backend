@@ -1,5 +1,7 @@
 import {
   IsBoolean,
+  ValidateIf,
+  Matches,
   IsNumber,
   IsOptional,
   IsString,
@@ -8,7 +10,7 @@ import {
 } from 'class-validator';
 
 export class UpdateProductDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(150)
   name?: string;
@@ -18,12 +20,13 @@ export class UpdateProductDto {
   @MaxLength(100)
   brand?: string | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(180)
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   slug?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   defaultSalePrice?: number;
@@ -58,7 +61,7 @@ export class UpdateProductDto {
   @MaxLength(10)
   sizeUnit?: string | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isVisible?: boolean;
 }

@@ -1,5 +1,6 @@
 import {
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   Column,
   ManyToOne,
@@ -11,6 +12,8 @@ import { Product } from '../../products/entities/product.entity.js';
 import { Purchase } from './purchase.entity.js';
 
 @Entity('purchase_items')
+@Index('IDX_PURCHASE_ITEMS_PURCHASE', ['purchaseId'])
+@Index('IDX_PURCHASE_ITEMS_PRODUCT_PURCHASE', ['productId', 'purchaseId'])
 export class PurchaseItem {
   @PrimaryGeneratedColumn()
   id: number;

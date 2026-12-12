@@ -2,19 +2,18 @@
 
 Base URL: `http://localhost:4000/api`
 
-All JSON endpoints use JSON; purchases and product updates use multipart form data where file uploads are required. Validation uses a global whitelist with `403` not used; invalid input returns `400`.
+Invalid input and unexpected DTO fields return 400. Use JSON unless multipart fields are specified. See [business rules](business-logic.md) for monetary definitions and [frontend changes](frontend-handoff.md) for compatibility.
 
 ## Products
 
 - `GET /products` - admin product list. Query: `search`, `name`, `brand`, `isAvailable=true|false`, `isVisible=true|false`, `page` (default 1), `limit` (default 20, max 100). Returns `{ data, meta }` with cost, stock and full image objects.
-- `POST /products` - create product from JSON.
 - `GET /products/search?name=` - admin search. Empty names return `[]`.
 - `GET /products/storefront` - visible public products. Returns safe product fields and string image URLs.
 - `GET /products/storefront/:slug` - one visible public product.
 - `GET /products/:slug` - admin lookup by slug; includes cost and stock.
 - `PATCH /products/:slug` - multipart update. Form field `data` contains `{ product, images }`; `files` contains up to 10 images.
 
-Create fields: `name`, `costPrice`, `defaultSalePrice`; optional `brand`, `slug`, `description`, `stockQuantity`, `isVisible`, `isAvailable`, `shortDescription`, `benefits`, `ingredients`, `howToUse`, `size`, `sizeUnit`. Prices require non-negative numbers; quantity requires a non-negative integer.
+Manual `POST /products` is removed. Create stock through `POST /purchases`. The product patch supports catalog data, storefront visibility and images. An optional `product.slug` uses lowercase letters, digits and single separating hyphens, up to 180 characters. Duplicate or reserved values (`storefront`, `search`) return 400. Stock and cost cannot be set on this path.
 
 ## Orders
 
@@ -25,7 +24,7 @@ Create fields: `name`, `costPrice`, `defaultSalePrice`; optional `brand`, `slug`
 - `PATCH /orders/:id/deliver`
 - `PATCH /orders/:id/cancel`
 
-Creating or updating a pending order deducts/reconciles stock transactionally. Only pending orders can be delivered or cancelled. Delivered orders only allow `isPaymentReceived` updates.
+Use numeric `id` in paths. The unique `orderNumber` is generated as `ORD-<id>`. The separate `orderId` is a required external reference (1–10 characters). New orders start pending and reserve stock. Item edits replace the collection and reconcile only differences. A status-only patch accepts `delivered` or `cancelled`. Combining status with edits returns 400. Dedicated actions accept an empty body. A repeated cancellation succeeds without releasing more stock. Delivered orders only allow `isPaymentReceived`. Required fields reject null.
 
 ## Purchases
 
@@ -35,7 +34,20 @@ Creating or updating a pending order deducts/reconciles stock transactionally. O
 - `PATCH /purchases/:id` - JSON, existing product IDs only.
 - `DELETE /purchases/:id`
 
-Purchase totals are stored to two decimal places. Editing reverses the old purchase stock and applies the new quantities in one transaction. Deletion reverses stock and removes the purchase.
+The multipart `data` field contains serialized JSON. The optional `invoice` is JPEG, PNG or WebP up to 5 MiB. The example creates one product.
+
+```json
+{
+  "supplierName": "Supplier",
+  "purchaseDate": "2026-01-01",
+  "deliveryCost": 4.25,
+  "items": [
+    { "newProduct": { "name": "Serum", "defaultSalePrice": 20 }, "quantity": 10, "unitCost": 5 }
+  ]
+}
+```
+
+For a full JSON edit, send the same fields with items such as `{ "productId": 1, "quantity": 9, "unitCost": 5 }`. Preserve optional notes and delivery cost in the payload. The invoice image stays unchanged. Negative stock rejects the entire edit or deletion. Product searches and filters return all lines for matching invoices.
 
 ## Inventory
 
@@ -47,6 +59,7 @@ Purchase totals are stored to two decimal places. Editing reverses the old purch
 
 - `POST /ads/sync` - fetch Windsor data and upsert ads/daily spend.
 - `GET /ads` - paginated campaign list with profit/spend metrics. Filters: `search`, `status`, `isActive`, `campaignName`, `adSetName`, `page`, `limit`.
+- `GET /ads/sync-status` returns `lastSyncedAt`, `coverage` (`unknown`, `partial` or `complete`) and `todayMayBePartial`. The sync response also includes `skippedAsStale`. Missing rows are preserved.
 - `GET /ads/:id`
 
 ## Advertising Performance
@@ -54,18 +67,19 @@ Purchase totals are stored to two decimal places. Editing reverses the old purch
 - `GET /advertising-performance`
 - `GET /advertising-performance/:adId`
 
-Range parameters: `range=today|yesterday|last-7-days|last-30-days|this-month|last-month|max|custom`, `from`, `to`, `page`, `limit`.
+Supported presets are `today`, `yesterday`, `last-7-days` (default), `last-30-days`, `this-month` (alias `month-to-date`), `last-month`, `max` and `custom` with both `from` and `to`. Use `page` and `limit` for linked orders. The list accepts `adsPage`, `adsLimit` and the ad filters above. Its summary covers all matching ads. Financial fields use delivery date. Linked orders and acquisition counts use creation date.
 
 ## Reports
 
 - `GET /reports`
+- `GET /reports/collections` returns `unreceivedOrders` and `grossUnreceivedAmount`, defaulting to all dates.
 - `GET /reports/delivery-metrics`
 - `GET /reports/top-products`
 - `GET /reports/product-performance`
 - `GET /reports/sales-by-day`
 - `GET /reports/ad-performance/:adId`
 
-All report routes accept the same range parameters. Date-only `to` filters include the complete selected day.
+Reports accept the same range parameters. Calendar dates include both selected days in Asia/Beirut, ending before the next local day. See `dateBasis` and the separate cohort metadata. The summary includes `productRevenue`, `productCost`, `deliveryCost`, `deliveryCharged`, `customerTotal`, `productProfit`, `profitBeforeAdvertising`, advertising allocations and `netProfitAfterAdvertising`.
 
 ## Errors
 

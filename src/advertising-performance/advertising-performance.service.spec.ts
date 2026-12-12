@@ -13,6 +13,8 @@ import { AdvertisingPerformanceService } from './advertising-performance.service
 class QueryBuilderMock {
   constructor(private readonly rows: unknown[]) {}
 
+  clone = vi.fn().mockReturnThis();
+  getQueryAndParameters = vi.fn(() => ['SELECT id FROM ads', []]);
   leftJoinAndSelect = vi.fn().mockReturnThis();
   leftJoin = vi.fn().mockReturnThis();
   innerJoin = vi.fn().mockReturnThis();
@@ -46,7 +48,7 @@ describe('AdvertisingPerformanceService', () => {
         orderNumber: 'ORD-1',
         status: OrderStatus.DELIVERED,
         createdAt: new Date('2025-03-10T12:00:00.000Z'),
-        deliveredAt: new Date('2025-03-12T12:00:00.000Z'),
+        deliveredAt: new Date('2025-03-10T12:00:00.000Z'),
         confirmedAt: null,
         deliveryCost: '4.00',
         deliveryCharged: '2.00',
@@ -67,7 +69,7 @@ describe('AdvertisingPerformanceService', () => {
         orderNumber: 'ORD-2',
         status: OrderStatus.DELIVERED,
         createdAt: new Date('2025-03-11T12:00:00.000Z'),
-        deliveredAt: new Date('2025-03-12T12:00:00.000Z'),
+        deliveredAt: new Date('2025-03-11T12:00:00.000Z'),
         confirmedAt: null,
         deliveryCost: '5.00',
         deliveryCharged: '3.00',
@@ -97,13 +99,21 @@ describe('AdvertisingPerformanceService', () => {
     ]);
 
     const dataSource = {
+      query: vi.fn().mockResolvedValue([
+        {
+          linked: '4',
+          realized: '4',
+          cohort: '4',
+          revenue: '100',
+          cost: '30',
+          delivery: '18',
+          charged: '10',
+          spend: '40',
+          allocated: '40',
+        },
+      ]),
       getRepository: vi.fn(
-        (
-          entity:
-            | typeof Order
-            | typeof Ad
-            | typeof WindsorAdDailySpend,
-        ) => {
+        (entity: typeof Order | typeof Ad | typeof WindsorAdDailySpend) => {
           if (entity === Order) {
             return { createQueryBuilder: () => orderQuery };
           }
@@ -134,7 +144,7 @@ describe('AdvertisingPerformanceService', () => {
     );
   });
 
-  it('allocates period spend across createdAt-eligible delivered orders', async () => {
+  it('allocates period spend across delivered orders using deliveredAt separately from acquisition', async () => {
     const result = await service.getDailyPerformance(
       7,
       resolveDateRange('custom', '2025-03-10', '2025-03-11'),
@@ -165,16 +175,16 @@ describe('AdvertisingPerformanceService', () => {
     expect(result.summary.advertisingSpend).toBe('20.00');
     expect(result.summary.allocatedAdvertisingSpend).toBe('20.00');
     expect(result.summary.unallocatedAdvertisingSpend).toBe('0.00');
-    expect(
-      Number(result.summary.advertisingSpend),
-    ).toBe(
+    expect(Number(result.summary.advertisingSpend)).toBe(
       Number(result.summary.allocatedAdvertisingSpend) +
         Number(result.summary.unallocatedAdvertisingSpend),
     );
-    expect(result.products.map((product) => [
-      product.productId,
-      product.allocatedAdvertisingSpend,
-    ])).toEqual([
+    expect(
+      result.products.map((product) => [
+        product.productId,
+        product.allocatedAdvertisingSpend,
+      ]),
+    ).toEqual([
       [10, '10.00'],
       [20, '10.00'],
     ]);
@@ -182,12 +192,12 @@ describe('AdvertisingPerformanceService', () => {
       expect.arrayContaining([
         expect.objectContaining({
           creationDate: new Date('2025-03-10T12:00:00.000Z'),
-          deliveryDate: new Date('2025-03-12T12:00:00.000Z'),
+          deliveryDate: new Date('2025-03-10T12:00:00.000Z'),
           allocatedAdvertisingSpend: '10.00',
         }),
         expect.objectContaining({
           creationDate: new Date('2025-03-11T12:00:00.000Z'),
-          deliveryDate: new Date('2025-03-12T12:00:00.000Z'),
+          deliveryDate: new Date('2025-03-11T12:00:00.000Z'),
           allocatedAdvertisingSpend: '10.00',
         }),
       ]),
@@ -205,8 +215,8 @@ describe('AdvertisingPerformanceService', () => {
       ]),
     );
     expect(
-      orderQuery.andWhere.mock.calls.every(
-        ([condition]) => !String(condition).includes('deliveredAt'),
+      orderQuery.andWhere.mock.calls.some(([condition]) =>
+        String(condition).includes('deliveredAt >='),
       ),
     ).toBe(true);
     expect(windsorSpendQuery.andWhere.mock.calls).toEqual(
@@ -242,10 +252,9 @@ describe('AdvertisingPerformanceService', () => {
       expect.stringContaining('ad.adName ILIKE :search'),
       { search: '%serum%' },
     );
-    expect(adListQuery.andWhere).toHaveBeenCalledWith(
-      'ad.status = :status',
-      { status: 'active' },
-    );
+    expect(adListQuery.andWhere).toHaveBeenCalledWith('ad.status = :status', {
+      status: 'active',
+    });
     expect(adListQuery.andWhere).toHaveBeenCalledWith(
       'ad.isActive = :isActive',
       { isActive: true },
@@ -256,6 +265,9 @@ describe('AdvertisingPerformanceService', () => {
     );
     expect(adListQuery.skip).toHaveBeenCalledWith(0);
     expect(adListQuery.take).toHaveBeenCalledWith(1);
+    expect(adListQuery.getMany).not.toHaveBeenCalled();
+    expect(orderQuery.getMany).toHaveBeenCalledTimes(1);
+    expect(windsorSpendQuery.getMany).toHaveBeenCalledTimes(1);
     expect(result.data).toHaveLength(1);
     expect(result.meta).toEqual({
       total: 2,

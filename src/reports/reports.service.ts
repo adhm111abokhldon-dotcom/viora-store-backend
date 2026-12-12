@@ -3,14 +3,23 @@ import { DataSource } from 'typeorm';
 import type { SelectQueryBuilder } from 'typeorm';
 
 import { WindsorAdDailySpend } from '../ads/entities/windsor-ad-daily-spend.entity.js';
-import { AllocatedOrderProduct, FinanceService, OrderProductInput } from '../finance/finance.service.js';
+import {
+  AllocatedOrderProduct,
+  FinanceService,
+  OrderProductInput,
+} from '../finance/finance.service.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
-import { formatDateInTimeZone, ResolvedDateRange } from '../common/date-range.js';
+import {
+  formatDateInTimeZone,
+  ResolvedDateRange,
+} from '../common/date-range.js';
 
 interface ReportOrderRow {
   orderId: number | string;
-  createdAt: Date | string;
+  deliveredAt: Date | string;
+  isPaymentReceived: boolean;
+  totalAmount: string;
   status: OrderStatus;
   deliveryCost: string;
   deliveryCharged: string;
@@ -25,7 +34,8 @@ interface ReportOrderRow {
 
 interface ReportOrder {
   id: number;
-  createdAt: Date;
+  isPaymentReceived: boolean;
+  totalAmountCents: number;
   date: string;
   status: OrderStatus;
   adId: number | null;
@@ -132,7 +142,9 @@ export class ReportsService {
       .leftJoin('order.items', 'item')
       .leftJoin('order.ad', 'ad')
       .select('order.id', 'orderId')
-      .addSelect('order.createdAt', 'createdAt')
+      .addSelect('order.deliveredAt', 'deliveredAt')
+      .addSelect('order.isPaymentReceived', 'isPaymentReceived')
+      .addSelect('order.totalAmount', 'totalAmount')
       .addSelect('order.status', 'status')
       .addSelect('order.deliveryCost', 'deliveryCost')
       .addSelect('order.deliveryCharged', 'deliveryCharged')
@@ -144,11 +156,12 @@ export class ReportsService {
       .addSelect('item.unitSalePrice', 'unitSalePrice')
       .addSelect('item.unitCost', 'unitCost')
       .where('order.status = :status', { status: OrderStatus.DELIVERED })
-      .orderBy('order.createdAt', 'ASC')
+      .andWhere('order.deliveredAt IS NOT NULL')
+      .orderBy('order.deliveredAt', 'ASC')
       .addOrderBy('order.id', 'ASC')
       .addOrderBy('item.id', 'ASC');
 
-    this.applyRange(query, range, 'order.createdAt');
+    this.applyRange(query, range, 'order.deliveredAt');
     if (adId !== undefined) {
       query.andWhere('ad.id = :adId', { adId });
     }
@@ -177,8 +190,7 @@ export class ReportsService {
       const deliveryCost = first.deliveryCost ?? '0';
       const deliveryCharged = first.deliveryCharged ?? '0';
       const deliveryCostCents = this.financeService.toCents(deliveryCost);
-      const deliveryChargedCents =
-        this.financeService.toCents(deliveryCharged);
+      const deliveryChargedCents = this.financeService.toCents(deliveryCharged);
       const financials = this.financeService.calculateOrderFinancials(
         items,
         deliveryCharged,
@@ -189,12 +201,12 @@ export class ReportsService {
         deliveryCostCents,
         deliveryChargedCents,
       );
-      const createdAt = new Date(first.createdAt);
 
       return {
         id: Number(first.orderId),
-        createdAt,
-        date: formatDateInTimeZone(createdAt),
+        isPaymentReceived: first.isPaymentReceived,
+        totalAmountCents: this.financeService.toCents(first.totalAmount),
+        date: formatDateInTimeZone(new Date(first.deliveredAt)),
         status: first.status,
         adId: first.adId === null ? null : Number(first.adId),
         deliveryCost,
@@ -206,8 +218,7 @@ export class ReportsService {
         deliveryCostCents,
         deliveryChargedCents,
         productProfitCents: financials.productProfitCents,
-        profitBeforeAdvertisingCents:
-          financials.profitBeforeAdvertisingCents,
+        profitBeforeAdvertisingCents: financials.profitBeforeAdvertisingCents,
       };
     });
   }
@@ -256,10 +267,7 @@ export class ReportsService {
     let windsorSpendCents = 0;
     for (const spend of windsorSpend) {
       const amountCents = this.financeService.toCents(spend.amount);
-      spendByAd.set(
-        spend.adId,
-        (spendByAd.get(spend.adId) ?? 0) + amountCents,
-      );
+      spendByAd.set(spend.adId, (spendByAd.get(spend.adId) ?? 0) + amountCents);
       windsorSpendCents += amountCents;
     }
 
@@ -322,8 +330,7 @@ export class ReportsService {
         total.orderIds.add(order.id);
         total.productRevenueCents += product.productSalesCents;
         total.productCostCents += product.productCostCents;
-        total.allocatedDeliveryCostCents +=
-          product.allocatedDeliveryCostCents;
+        total.allocatedDeliveryCostCents += product.allocatedDeliveryCostCents;
         total.allocatedDeliveryChargedCents +=
           product.allocatedDeliveryChargedCents;
         totals.set(product.productId, total);
@@ -366,6 +373,9 @@ export class ReportsService {
       allocatedDeliveryCharged: this.financeService.fromCents(
         product.allocatedDeliveryChargedCents,
       ),
+      customerTotal: this.financeService.fromCents(
+        product.productRevenueCents + product.allocatedDeliveryChargedCents,
+      ),
       productProfit: this.financeService.fromCents(productProfitCents),
       profitBeforeAdvertising: this.financeService.fromCents(
         profitBeforeAdvertisingCents,
@@ -374,10 +384,9 @@ export class ReportsService {
         product.allocatedAdvertisingSpendCents,
       ),
       netProfitAfterAdvertising: this.financeService.fromCents(
-        profitBeforeAdvertisingCents -
-          product.allocatedAdvertisingSpendCents,
+        profitBeforeAdvertisingCents - product.allocatedAdvertisingSpendCents,
       ),
-      dateBasis: 'createdAt',
+      dateBasis: 'deliveredAt',
     };
   }
 
@@ -411,58 +420,72 @@ export class ReportsService {
       (total, order) => total + order.profitBeforeAdvertisingCents,
       0,
     );
-    const products = this.aggregateProducts(orders, allocations);
-
+    const unreceived = orders.filter((order) => !order.isPaymentReceived);
+    const financials = {
+      productRevenue: this.financeService.fromCents(productSalesCents),
+      productCost: this.financeService.fromCents(productCostCents),
+      customerTotal: this.financeService.fromCents(
+        productSalesCents + deliveryChargedCents,
+      ),
+      actualDeliveryCost: this.financeService.fromCents(deliveryCostCents),
+      deliveryCost: this.financeService.fromCents(deliveryCostCents),
+      deliveryCharged: this.financeService.fromCents(deliveryChargedCents),
+      productProfit: this.financeService.fromCents(
+        productSalesCents - productCostCents - deliveryCostCents,
+      ),
+      profitBeforeAdvertising: this.financeService.fromCents(
+        profitBeforeAdvertisingCents,
+      ),
+      advertisingSpend: this.financeService.fromCents(
+        allocations.windsorSpendCents,
+      ),
+      allocatedAdvertisingSpend: this.financeService.fromCents(
+        allocations.allocatedSpendCents,
+      ),
+      unallocatedAdvertisingSpend: this.financeService.fromCents(
+        allocations.unallocatedSpendCents,
+      ),
+      netProfitAfterAdvertising: this.financeService.fromCents(
+        profitBeforeAdvertisingCents - allocations.windsorSpendCents,
+      ),
+    };
     return {
-      pending: orderStatus.pending,
-      delivered: orderStatus.delivered,
-      cancelled: orderStatus.cancelled,
-      total: orderStatus.total,
+      ...orderStatus,
+      dateBasis: 'deliveredAt',
+      orderStatusDateBasis: 'createdAt',
+      advertisingSpendDateBasis: 'Windsor daily spend date',
       summary: {
         totalOrders: orderStatus.total,
         deliveredOrders: orders.length,
         pendingOrders: orderStatus.pending,
         cancelledOrders: orderStatus.cancelled,
-        productRevenue: this.financeService.fromCents(productSalesCents),
-        productCost: this.financeService.fromCents(productCostCents),
-        actualDeliveryCost: this.financeService.fromCents(deliveryCostCents),
-        deliveryCharged: this.financeService.fromCents(deliveryChargedCents),
-        productProfit: this.financeService.fromCents(
-          productSalesCents - productCostCents - deliveryCostCents,
+        unreceivedOrders: unreceived.length,
+        grossUnreceivedAmount: this.financeService.fromCents(
+          unreceived.reduce((sum, o) => sum + o.totalAmountCents, 0),
         ),
-        profitBeforeAdvertising: this.financeService.fromCents(
-          profitBeforeAdvertisingCents,
-        ),
-        advertisingSpend: this.financeService.fromCents(
-          allocations.windsorSpendCents,
-        ),
-        allocatedAdvertisingSpend: this.financeService.fromCents(
-          allocations.allocatedSpendCents,
-        ),
-        unallocatedAdvertisingSpend: this.financeService.fromCents(
-          allocations.unallocatedSpendCents,
-        ),
-        netProfitAfterAdvertising: this.financeService.fromCents(
-          profitBeforeAdvertisingCents - allocations.windsorSpendCents,
-        ),
+        ...financials,
       },
-      dateBasis: 'createdAt',
-      financials: {
-        productRevenue: this.financeService.fromCents(productSalesCents),
-        productCost: this.financeService.fromCents(productCostCents),
-        actualDeliveryCost: this.financeService.fromCents(deliveryCostCents),
-        deliveryCharged: this.financeService.fromCents(deliveryChargedCents),
-        profitBeforeAdvertising: this.financeService.fromCents(
-          profitBeforeAdvertisingCents,
-        ),
-        advertisingSpend: this.financeService.fromCents(
-          allocations.windsorSpendCents,
-        ),
-        netProfitAfterAdvertising: this.financeService.fromCents(
-          profitBeforeAdvertisingCents - allocations.windsorSpendCents,
-        ),
-      },
-      productCount: products.length,
+      financials,
+      productCount: this.aggregateProducts(orders, allocations).length,
+    };
+  }
+
+  async getCollections(range: ResolvedDateRange) {
+    const query = this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('o')
+      .select('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(o.totalAmount),0)', 'amount')
+      .where('o.status = :status', { status: OrderStatus.DELIVERED })
+      .andWhere('o.isPaymentReceived = false');
+    this.applyRange(query, range, 'o.deliveredAt');
+    const row = await query.getRawOne<{ count: string; amount: string }>();
+    return {
+      dateBasis: 'deliveredAt',
+      unreceivedOrders: Number(row?.count ?? 0),
+      grossUnreceivedAmount: this.financeService.fromCents(
+        this.financeService.toCents(row?.amount ?? 0),
+      ),
     };
   }
 
@@ -490,21 +513,17 @@ export class ReportsService {
     return {
       deliveredOrders: orders.length,
       totalDeliveryCost: this.financeService.fromCents(deliveryCostCents),
-      totalDeliveryCharged: this.financeService.fromCents(
-        deliveryChargedCents,
-      ),
+      totalDeliveryCharged: this.financeService.fromCents(deliveryChargedCents),
+      deliveryRateDateBasis: 'createdAt',
       deliveryRate:
         statuses.total > 0
           ? ((statuses.delivered / statuses.total) * 100).toFixed(2)
           : '0.00',
-      dateBasis: 'createdAt',
+      dateBasis: 'deliveredAt',
     };
   }
 
-  async getProductPerformance(
-    range: ResolvedDateRange,
-    limit = 5,
-  ) {
+  async getProductPerformance(range: ResolvedDateRange, limit = 5) {
     const [orders, windsorSpend] = await Promise.all([
       this.getDeliveredOrders(range),
       this.getWindsorAdSpend(range),
@@ -513,8 +532,8 @@ export class ReportsService {
       orders,
       windsorSpend,
     );
-    const products = this.aggregateProducts(orders, allocations).map((product) =>
-      this.formatProduct(product),
+    const products = this.aggregateProducts(orders, allocations).map(
+      (product) => this.formatProduct(product),
     );
     const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
 
@@ -539,9 +558,18 @@ export class ReportsService {
             Number(left.profitBeforeAdvertising),
         )
         .slice(0, safeLimit),
+      advertisingSpend: this.financeService.fromCents(
+        allocations.windsorSpendCents,
+      ),
+      allocatedAdvertisingSpend: this.financeService.fromCents(
+        allocations.allocatedSpendCents,
+      ),
+      unallocatedAdvertisingSpend: this.financeService.fromCents(
+        allocations.unallocatedSpendCents,
+      ),
       advertisingSpendCoverage:
         'Windsor daily records since sync start; lifetime totals excluded',
-      dateBasis: 'createdAt',
+      dateBasis: 'deliveredAt',
     };
   }
 
@@ -557,6 +585,10 @@ export class ReportsService {
       allocatedDeliveryCost: product.allocatedDeliveryCost,
       allocatedAdvertisingSpend: product.allocatedAdvertisingSpend,
       profit: product.profitBeforeAdvertising,
+      productProfit: product.productProfit,
+      profitBeforeAdvertising: product.profitBeforeAdvertising,
+      allocatedDeliveryCharged: product.allocatedDeliveryCharged,
+      customerTotal: product.customerTotal,
       netProfitAfterAdvertising: product.netProfitAfterAdvertising,
       dateBasis: product.dateBasis,
     }));
@@ -597,8 +629,7 @@ export class ReportsService {
       day.deliveryChargedCents += order.deliveryChargedCents;
       day.productCostCents += order.productCostCents;
       day.deliveryCostCents += order.deliveryCostCents;
-      day.profitBeforeAdvertisingCents +=
-        order.profitBeforeAdvertisingCents;
+      day.profitBeforeAdvertisingCents += order.profitBeforeAdvertisingCents;
     }
 
     for (const spend of windsorSpend) {
@@ -625,6 +656,10 @@ export class ReportsService {
         return {
           date,
           sales: this.financeService.fromCents(totalRevenueCents),
+          customerTotal: this.financeService.fromCents(totalRevenueCents),
+          productProfit: this.financeService.fromCents(
+            day.profitBeforeAdvertisingCents - day.deliveryChargedCents,
+          ),
           productRevenue: this.financeService.fromCents(
             day.productRevenueCents,
           ),
@@ -643,12 +678,10 @@ export class ReportsService {
             day.windsorAdvertisingSpendCents,
           ),
           netProfitAfterAdvertising: this.financeService.fromCents(
-            day.profitBeforeAdvertisingCents -
-              day.windsorAdvertisingSpendCents,
+            day.profitBeforeAdvertisingCents - day.windsorAdvertisingSpendCents,
           ),
-          dateBasis: 'createdAt',
-          advertisingSpendDateBasis:
-            'Windsor source date dimension',
+          dateBasis: 'deliveredAt',
+          advertisingSpendDateBasis: 'Windsor source date dimension',
         };
       });
   }

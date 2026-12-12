@@ -26,7 +26,9 @@ export interface AllocatedOrderProduct {
 @Injectable()
 export class FinanceService {
   toCents(value: string | number): number {
-    return Math.round(Number(value) * 100);
+    // Shift the decimal before rounding (e.g. 1.005 -> 100.5).
+    const [digits, exponent = '0'] = Number(value).toString().split('e');
+    return Math.round(Number(`${digits}e${Number(exponent) + 2}`));
   }
 
   fromCents(cents: number): string {
@@ -48,7 +50,8 @@ export class FinanceService {
 
     const deliveryChargedCents = this.toCents(deliveryCharged);
     const deliveryCostCents = this.toCents(deliveryCost);
-    const productProfitCents = productSalesCents - productCostCents - deliveryCostCents;
+    const productProfitCents =
+      productSalesCents - productCostCents - deliveryCostCents;
 
     return {
       productSalesCents,
@@ -71,13 +74,16 @@ export class FinanceService {
     deliveryCostCents: number,
     deliveryChargedCents: number,
   ): AllocatedOrderProduct[] {
-    const products = new Map<string, Omit<
-      AllocatedOrderProduct,
-      | 'allocatedDeliveryCostCents'
-      | 'allocatedDeliveryChargedCents'
-      | 'productProfitCents'
-      | 'profitBeforeAdvertisingCents'
-    >>();
+    const products = new Map<
+      string,
+      Omit<
+        AllocatedOrderProduct,
+        | 'allocatedDeliveryCostCents'
+        | 'allocatedDeliveryChargedCents'
+        | 'productProfitCents'
+        | 'profitBeforeAdvertisingCents'
+      >
+    >();
 
     for (const item of items) {
       const productId = String(item.productId);
@@ -97,16 +103,16 @@ export class FinanceService {
     }
 
     const productRows = Array.from(products.values()).sort((left, right) =>
-      left.productId.localeCompare(right.productId),
+      left.productId.localeCompare(right.productId, 'en', { numeric: true }),
     );
-    const weights = productRows.map((product) => product.productSalesCents);
-    const allocatedDeliveryCosts = this.allocateProportionally(
+    const units = productRows.map((product) => product.quantity);
+    const allocatedDeliveryCosts = this.allocateByUnit(
       deliveryCostCents,
-      weights,
+      units,
     );
-    const allocatedDeliveryCharged = this.allocateProportionally(
+    const allocatedDeliveryCharged = this.allocateByUnit(
       deliveryChargedCents,
-      weights,
+      units,
     );
 
     return productRows.map((product, index) => {
@@ -129,43 +135,18 @@ export class FinanceService {
     });
   }
 
-  private allocateProportionally(totalCents: number, weights: number[]): number[] {
-    if (weights.length === 0) {
-      return [];
-    }
-
-    const normalizedWeights = weights.map((weight) => Math.max(0, weight));
-    const totalWeight = normalizedWeights.reduce(
-      (total, weight) => total + weight,
-      0,
-    );
-    const shares = normalizedWeights.map((weight) =>
-      totalWeight > 0
-        ? Math.floor((totalCents * weight) / totalWeight)
-        : Math.floor(totalCents / weights.length),
-    );
-    let remainingCents =
-      totalCents - shares.reduce((total, share) => total + share, 0);
-
-    const remainderOrder = normalizedWeights
-      .map((weight, index) => ({
-        index,
-        remainder:
-          totalWeight > 0
-            ? (totalCents * weight) % totalWeight
-            : 0,
-      }))
-      .sort((left, right) => right.remainder - left.remainder);
-
-    for (const { index } of remainderOrder) {
-      if (remainingCents === 0) {
-        break;
-      }
-      shares[index] += 1;
-      remainingCents -= 1;
-    }
-
-    return shares;
+  // Equivalent to splitting by individual units in product ID order, without
+  // allocating a potentially large array for every unit on a line.
+  private allocateByUnit(cents: number, quantities: number[]) {
+    const count = quantities.reduce((sum, qty) => sum + qty, 0);
+    if (!count) return [];
+    const base = Math.floor(cents / count);
+    let remaining = cents % count;
+    return quantities.map((qty) => {
+      const extra = Math.min(qty, remaining);
+      remaining -= extra;
+      return base * qty + extra;
+    });
   }
 
   allocateAdvertisingSpend(
@@ -185,7 +166,7 @@ export class FinanceService {
 
     const distinctProducts = new Set<string>();
     for (const order of orders) {
-      for (const pid of order.productIds) {
+      for (const pid of new Set(order.productIds)) {
         distinctProducts.add(pid);
       }
     }
@@ -199,7 +180,9 @@ export class FinanceService {
       };
     }
 
-    const productList = Array.from(distinctProducts).sort();
+    const productList = Array.from(distinctProducts).sort((a, b) =>
+      a.localeCompare(b, 'en', { numeric: true }),
+    );
     const perProductAllocation = this.allocateEvenly(
       adSpendCents,
       distinctProductCount,
@@ -210,7 +193,7 @@ export class FinanceService {
 
     const productToOrders = new Map<string, number[]>();
     for (const order of orders) {
-      for (const pid of order.productIds) {
+      for (const pid of new Set(order.productIds)) {
         const orderIds = productToOrders.get(pid) ?? [];
         orderIds.push(order.orderId);
         productToOrders.set(pid, orderIds);
@@ -225,7 +208,10 @@ export class FinanceService {
 
       if (orderIds.length === 0) continue;
 
-      const perOrderShares = this.allocateEvenly(productShareCents, orderIds.length);
+      const perOrderShares = this.allocateEvenly(
+        productShareCents,
+        orderIds.length,
+      );
 
       for (let oi = 0; oi < orderIds.length; oi++) {
         const orderId = orderIds[oi];
@@ -269,7 +255,8 @@ export class FinanceService {
     deliveryCostCents: number,
   ) {
     return {
-      beforeAdsProfitCents: productSalesCents - productCostCents - deliveryCostCents,
+      beforeAdsProfitCents:
+        productSalesCents - productCostCents - deliveryCostCents,
     };
   }
 

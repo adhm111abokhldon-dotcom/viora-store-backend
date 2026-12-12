@@ -16,6 +16,7 @@ import {
   type AdListQuery,
   validateAdListFilters,
 } from './ad-list.query.js';
+import { WindsorSyncState } from './entities/windsor-sync-state.entity.js';
 import { WindsorAdDailySpend } from './entities/windsor-ad-daily-spend.entity.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { OrderStatus } from '../orders/enums/order-status.enum.js';
@@ -66,10 +67,7 @@ export class AdsService {
       return AdStatus.CANCELLED;
     }
 
-    if (
-      sourceStatus === 'ACTIVE' &&
-      effectiveStatus === 'ACTIVE'
-    ) {
+    if (sourceStatus === 'ACTIVE' && effectiveStatus === 'ACTIVE') {
       return AdStatus.ACTIVE;
     }
 
@@ -113,6 +111,17 @@ export class AdsService {
     );
   }
 
+  async syncStatus() {
+    const state = await this.dataSource
+      .getRepository(WindsorSyncState)
+      .findOneBy({ id: 1 });
+    return {
+      lastSyncedAt: state?.lastSyncedAt ?? null,
+      coverage: state?.coverage ?? 'unknown',
+      todayMayBePartial: true,
+    };
+  }
+
   // SYNC ADS FROM WINDSOR
   async syncFromWindsor() {
     const apiKey = this.configService.get<string>('WINDSOR_API_KEY');
@@ -127,8 +136,7 @@ export class AdsService {
     }
 
     const startDate =
-      this.configService.get<string>('WINDSOR_SYNC_START_DATE') ??
-      '2026-01-01';
+      this.configService.get<string>('WINDSOR_SYNC_START_DATE') ?? '2026-01-01';
 
     const endDate = formatDateInTimeZone(new Date());
 
@@ -146,9 +154,7 @@ export class AdsService {
       'account_currency',
     ];
 
-    const url = new URL(
-      'https://connectors.windsor.ai/facebook',
-    );
+    const url = new URL('https://connectors.windsor.ai/facebook');
 
     url.searchParams.set('api_key', apiKey);
     url.searchParams.set('fields', fields.join(','));
@@ -158,6 +164,13 @@ export class AdsService {
     url.searchParams.set('include_objects_without_insights', 'true');
     url.searchParams.set('_renderer', 'json');
 
+    // Issue a monotonic ticket across instances before making the HTTP request.
+    // Never hold a transaction or a connection open while waiting on Windsor.
+    const [ticket] = await this.dataSource.query<{ issued: string }[]>(`
+      INSERT INTO windsor_sync_state (id,issued) VALUES (1,1)
+      ON CONFLICT (id) DO UPDATE SET issued=windsor_sync_state.issued+1
+      RETURNING issued
+    `);
     let response: Response;
 
     try {
@@ -168,9 +181,7 @@ export class AdsService {
         signal: AbortSignal.timeout(30000),
       });
     } catch {
-      throw new ServiceUnavailableException(
-        'Could not connect to Windsor.ai',
-      );
+      throw new ServiceUnavailableException('Could not connect to Windsor.ai');
     }
 
     if (!response.ok) {
@@ -179,18 +190,40 @@ export class AdsService {
       );
     }
 
-    const payload: unknown = await response.json();
-
-    const rows = Array.isArray(payload)
-      ? payload
-      : (payload as { data?: unknown })?.data;
-
-    if (!Array.isArray(rows)) {
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new BadGatewayException('Invalid Windsor JSON');
+    }
+    const envelope = payload as {
+      data?: unknown;
+      error?: unknown;
+      errors?: unknown[];
+      partial?: boolean;
+      complete?: boolean;
+      has_more?: boolean;
+      next?: unknown;
+    } | null;
+    const rows = Array.isArray(payload) ? payload : envelope?.data;
+    if (!Array.isArray(rows) || envelope?.error || envelope?.errors?.length) {
       throw new BadGatewayException(
         'Invalid response received from Windsor.ai',
       );
     }
 
+    // A normal data array does not certify a full snapshot. Even explicit
+    // coverage flags are informational, only supplied ad/date keys are written.
+    const coverage =
+      response.status === 206 ||
+      envelope?.partial ||
+      envelope?.has_more ||
+      envelope?.next ||
+      envelope?.complete === false
+        ? 'partial'
+        : envelope?.complete === true
+          ? 'complete'
+          : 'unknown';
     const syncDate = new Date();
     const adsByExternalId = new Map<
       string,
@@ -211,7 +244,7 @@ export class AdsService {
     >();
 
     for (const row of rows as WindsorAdRow[]) {
-      if (!row.ad_id || !row.ad_name) {
+      if (!row?.ad_id || !row.ad_name) {
         throw new BadGatewayException(
           'Windsor returned an ad without its ID or name',
         );
@@ -219,9 +252,12 @@ export class AdsService {
 
       const status = this.mapAdStatus(row);
       const externalAdId = String(row.ad_id);
-      const spendCents = this.financeService.toCents(
-        this.convertSpendToUsd(row.spend, row.account_currency),
-      );
+      const spendCents =
+        row.spend == null
+          ? 0
+          : this.financeService.toCents(
+              this.convertSpendToUsd(row.spend, row.account_currency),
+            );
       const ad = adsByExternalId.get(externalAdId);
       if (ad) {
         ad.adName = row.ad_name;
@@ -244,7 +280,10 @@ export class AdsService {
         });
       }
 
-      if (row.date) {
+      if (!row.date && spendCents !== 0) {
+        throw new BadGatewayException('Windsor returned spend without a date');
+      }
+      if (row.date && row.spend != null) {
         const dateValue = new Date(`${row.date}T00:00:00.000Z`);
         if (
           !/^\d{4}-\d{2}-\d{2}$/.test(row.date) ||
@@ -283,10 +322,29 @@ export class AdsService {
       lastSyncedAt: syncDate,
     }));
 
-    if (ads.length > 0) {
-      await this.dataSource.transaction(async (manager) => {
+    const applied = await this.dataSource.transaction(async (manager) => {
+      // The conditional update serializes commits and is rolled back together
+      // with any failed batch. Late older responses cannot replace newer rows.
+      const accepted = await manager.query<{ applied: string }[]>(
+        `
+        WITH accepted AS (
+          UPDATE windsor_sync_state
+          SET applied=$1, "lastSyncedAt"=$2, coverage=$3
+          WHERE id=1 AND applied < $1
+          RETURNING applied
+        ) SELECT applied FROM accepted
+      `,
+        [ticket.issued, syncDate, coverage],
+      );
+      if (!accepted.length) return false;
+      if (ads.length > 0) {
         const adRepository = manager.getRepository(Ad);
-        await adRepository.upsert(ads, ['externalAdId']);
+        const batchSize = 1000;
+        for (let i = 0; i < ads.length; i += batchSize) {
+          await adRepository.upsert(ads.slice(i, i + batchSize), [
+            'externalAdId',
+          ]);
+        }
 
         if (dailySpendByKey.size > 0) {
           const persistedAds = await adRepository.find({
@@ -311,25 +369,43 @@ export class AdsService {
             },
           );
 
-          await manager
-            .getRepository(WindsorAdDailySpend)
-            .upsert(dailySpend, ['adId', 'date']);
+          for (let i = 0; i < dailySpend.length; i += batchSize) {
+            await manager
+              .getRepository(WindsorAdDailySpend)
+              .upsert(dailySpend.slice(i, i + batchSize), ['adId', 'date']);
+          }
         }
-      });
-    }
+        // Reconcile the cache from all stored daily rows, including dates
+        // missing from this response. Reports always read the daily table.
+        await manager.query(
+          `
+          UPDATE ads a SET "totalSpend"=COALESCE((
+            SELECT SUM(w.amount) FROM windsor_ad_daily_spend w WHERE w."adId"=a.id
+          ),0)
+          WHERE a."externalAdId"=ANY($1::varchar[])
+        `,
+          [ads.map((ad) => ad.externalAdId)],
+        );
+      }
+      return true;
+    });
 
     return {
-      syncedAds: ads.length,
-      syncedAt: syncDate,
+      syncedAds: applied ? ads.length : 0,
+      syncedAt: applied ? syncDate : null,
+      lastSyncedAt: applied ? syncDate : (await this.syncStatus()).lastSyncedAt,
+      skippedAsStale: !applied,
+      coverage,
+      todayMayBePartial: true,
       data: await this.findAll(),
     };
   }
 
   // GET PROFIT METRICS BY AD
-  private async getProfitMetricsByAd(): Promise<
-    Map<number, AdProfitMetric>
-  > {
-    const rows = await this.dataSource
+  private async getProfitMetricsByAd(
+    ids?: number[],
+  ): Promise<Map<number, AdProfitMetric>> {
+    const orders = this.dataSource
       .getRepository(Order)
       .createQueryBuilder('o')
       .innerJoin('o.ad', 'a')
@@ -339,66 +415,58 @@ export class AdsService {
       .addSelect('SUM(oi.unitSalePrice * oi.quantity)', 'productSales')
       .addSelect('o.deliveryCharged', 'deliveryCharged')
       .addSelect('o.deliveryCost', 'deliveryCost')
-      .addSelect(
-        'SUM(oi.unitCost * oi.quantity)',
-        'productCosts',
-      )
+      .addSelect('SUM(oi.unitCost * oi.quantity)', 'productCosts')
       .where('o.status = :status', {
         status: OrderStatus.DELIVERED,
       })
+      .andWhere('o.deliveredAt IS NOT NULL')
       .groupBy('a.id')
       .addGroupBy('o.id')
       .addGroupBy('o.deliveryCharged')
-      .addGroupBy('o.deliveryCost')
-      .getRawMany<{
-        adId: string;
-        orderId: string;
-        productSales: string;
-        deliveryCharged: string;
-        deliveryCost: string;
-        productCosts: string;
-      }>();
-
-    const metrics = new Map<number, AdProfitMetric>();
-
-    for (const row of rows) {
-      const adId = Number(row.adId);
-
-      const financials = this.financeService.calculateOrderFinancials(
-        [
-          {
-            unitSalePrice: row.productSales,
-            unitCost: row.productCosts,
-            quantity: 1,
-          },
-        ],
-        row.deliveryCharged,
-        row.deliveryCost,
-      );
-
-      const current = metrics.get(adId) ?? {
-        deliveredOrdersCount: 0,
-        ordersProfitCents: 0,
-      };
-
-      current.deliveredOrdersCount += 1;
-      current.ordersProfitCents += financials.profitBeforeAdvertisingCents;
-
-      metrics.set(adId, current);
-    }
-
-    return metrics;
+      .addGroupBy('o.deliveryCost');
+    if (ids) orders.andWhere('a.id = ANY(:ids)', { ids });
+    // Aggregate once per order before counting delivery, and return one row per ad.
+    const [sql, params] = orders.getQueryAndParameters();
+    const rows = await this.dataSource.query<
+      {
+        adId: number;
+        count: string;
+        profit: string;
+      }[]
+    >(
+      `
+      SELECT "adId",COUNT(*) AS count,
+        SUM("productSales" - "productCosts" + "deliveryCharged" - "deliveryCost") AS profit
+      FROM (${sql}) AS delivered
+      GROUP BY "adId"
+    `,
+      params,
+    );
+    return new Map(
+      rows.map((row) => [
+        Number(row.adId),
+        {
+          deliveredOrdersCount: Number(row.count),
+          ordersProfitCents: this.financeService.toCents(row.profit),
+        },
+      ]),
+    );
   }
 
-  private async getSpendMetricsByAd(): Promise<Map<number, AdSpendMetric>> {
-    const windsorRows = await this.dataSource
+  private async getSpendMetricsByAd(
+    ids?: number[],
+  ): Promise<Map<number, AdSpendMetric>> {
+    const query = this.dataSource
       .getRepository(WindsorAdDailySpend)
       .createQueryBuilder('spend')
       .select('spend.adId', 'adId')
       .addSelect('SUM(spend.amount)', 'amount')
-      .groupBy('spend.adId')
-      .getRawMany<{ adId: number | string; amount: string }>();
-
+      .groupBy('spend.adId');
+    if (ids) query.andWhere('spend.adId = ANY(:ids)', { ids });
+    const windsorRows = await query.getRawMany<{
+      adId: number | string;
+      amount: string;
+    }>();
     const metrics = new Map<number, AdSpendMetric>();
     for (const row of windsorRows) {
       const adId = Number(row.adId);
@@ -431,12 +499,11 @@ export class AdsService {
       windsorAdvertisingSpend: this.financeService.fromCents(
         spendMetric.windsorSpendCents,
       ),
+      todayMayBePartial: true,
       advertisingSpendCoverage:
         'Windsor daily spend since sync start; lifetime totals excluded',
       deliveredOrdersCount: metric.deliveredOrdersCount,
-      ordersProfit: this.financeService.fromCents(
-        metric.ordersProfitCents,
-      ),
+      ordersProfit: this.financeService.fromCents(metric.ordersProfitCents),
       netProfit: this.financeService.fromCents(
         metric.ordersProfitCents - spendCents,
       ),
@@ -473,22 +540,24 @@ export class AdsService {
     const buildQuery = () => {
       const builder = repository.createQueryBuilder('ad');
       applyAdListFilters(builder, query);
-      return builder.orderBy('ad.createdAt', 'DESC').addOrderBy('ad.id', 'DESC');
+      return builder
+        .orderBy('ad.createdAt', 'DESC')
+        .addOrderBy('ad.id', 'DESC');
     };
 
     const matchingIds = await buildQuery()
       .select('ad.id', 'id')
       .getRawMany<{ id: number | string }>();
+    const matchingAdIds = matchingIds.map(({ id }) => Number(id));
     const [pageResult, metrics, spendMetrics] = await Promise.all([
       buildQuery()
         .skip((query.page - 1) * query.limit)
         .take(query.limit)
         .getManyAndCount(),
-      this.getProfitMetricsByAd(),
-      this.getSpendMetricsByAd(),
+      this.getProfitMetricsByAd(matchingAdIds),
+      this.getSpendMetricsByAd(matchingAdIds),
     ]);
 
-    const matchingAdIds = new Set(matchingIds.map(({ id }) => Number(id)));
     let deliveredOrdersCount = 0;
     let ordersProfitCents = 0;
     let windsorSpendCents = 0;
@@ -510,7 +579,7 @@ export class AdsService {
         totalPages: Math.ceil(total / query.limit),
       },
       summary: {
-        adCount: matchingAdIds.size,
+        adCount: matchingAdIds.length,
         deliveredOrdersCount,
         ordersProfit: this.financeService.fromCents(ordersProfitCents),
         totalSpend: this.financeService.fromCents(windsorSpendCents),
@@ -525,17 +594,15 @@ export class AdsService {
 
   // GET ONE AD
   async findOne(id: number) {
-    const ad = await this.dataSource
-      .getRepository(Ad)
-      .findOneBy({ id });
+    const ad = await this.dataSource.getRepository(Ad).findOneBy({ id });
 
     if (!ad) {
       throw new NotFoundException('Ad not found');
     }
 
     const [metrics, spendMetrics] = await Promise.all([
-      this.getProfitMetricsByAd(),
-      this.getSpendMetricsByAd(),
+      this.getProfitMetricsByAd([id]),
+      this.getSpendMetricsByAd([id]),
     ]);
 
     return this.attachMetrics(ad, metrics, spendMetrics);

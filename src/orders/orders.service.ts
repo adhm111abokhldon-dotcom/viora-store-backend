@@ -2,14 +2,13 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  InternalServerErrorException,
 } from '@nestjs/common';
 
 import { DataSource, EntityManager } from 'typeorm';
 
+import { firstInstantOfDate, shiftDate } from '../common/date-range.js';
 import { Order } from './entities/order.entity.js';
 import { OrderItem } from './entities/order-item.entity.js';
-import { Product } from '../products/entities/product.entity.js';
 import { Ad } from '../ads/entities/ad.entity.js';
 
 import { InventoryService } from '../inventory/inventory.service.js';
@@ -25,14 +24,6 @@ interface NormalizedItem {
   productId: number;
   quantity: number;
   unitSalePrice: number;
-}
-
-interface OrderItemSnapshot {
-  productId: number;
-  productName: string;
-  quantity: number;
-  unitCost: string;
-  unitSalePrice: string;
 }
 
 @Injectable()
@@ -84,135 +75,46 @@ export class OrdersService {
     );
   }
 
+  private money(amount: number) {
+    return this.financeService.fromCents(this.financeService.toCents(amount));
+  }
+
+  private async findAd(manager: EntityManager, id: number) {
+    const ad = await manager.getRepository(Ad).findOneBy({ id });
+    if (!ad) throw new NotFoundException('Ad not found');
+    return ad;
+  }
+
   async create(dto: CreateOrderDto) {
-    const createdOrder = await this.dataSource.transaction(async (manager) => {
-      const orderRepository = manager.getRepository(Order);
-      const itemRepository = manager.getRepository(OrderItem);
-      const productRepository = manager.getRepository(Product);
-      const adRepository = manager.getRepository(Ad);
-
-      const items = this.normalizeItems(dto.items);
-
-      let ad: Ad | null = null;
-
-      if (dto.adId !== undefined) {
-        ad = await adRepository.findOneBy({ id: dto.adId });
-
-        if (!ad) {
-          throw new NotFoundException('Ad not found');
-        }
-      }
-
-      const orderItemsData: OrderItemSnapshot[] = [];
-
-      for (const item of items) {
-        const product = await productRepository.findOne({
-          where: { id: item.productId },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (!product) {
-          throw new NotFoundException(`Product ${item.productId} not found`);
-        }
-
-        if (!product.isAvailable) {
-          throw new BadRequestException(
-            `Product ${product.name} is unavailable`,
-          );
-        }
-
-        orderItemsData.push({
-          productId: product.id,
-          productName: product.name,
-          quantity: item.quantity,
-          unitCost: product.costPrice,
-          unitSalePrice: this.financeService.fromCents(
-            this.financeService.toCents(item.unitSalePrice),
-          ),
-        });
-      }
-
-      const financials = this.financeService.calculateOrderFinancials(
-        orderItemsData.map((it) => ({
-          unitSalePrice: it.unitSalePrice,
-          quantity: it.quantity,
-          unitCost: it.unitCost,
-        })),
-        dto.deliveryCharged ?? 0,
-        dto.deliveryCost ?? 4,
-      );
-
-      const order = orderRepository.create({
+    return this.dataSource.transaction(async (manager) => {
+      const orders = manager.getRepository(Order);
+      const order = orders.create({
         orderNumber: null,
         orderId: dto.orderId,
         customerName: dto.customerName,
         phone: dto.phone,
         address: dto.address,
-        totalAmount: this.financeService.fromCents(
-          financials.productSalesCents + financials.deliveryChargedCents,
-        ),
-        deliveryCost: this.financeService.fromCents(
-          financials.deliveryCostCents,
-        ),
-        deliveryCharged: this.financeService.fromCents(
-          financials.deliveryChargedCents,
-        ),
+        totalAmount: '0.00',
+        deliveryCost: this.money(dto.deliveryCost ?? 4),
+        deliveryCharged: this.money(dto.deliveryCharged ?? 0),
         status: OrderStatus.PENDING,
         isPaymentReceived: false,
-        ad,
+        ad:
+          dto.adId === undefined ? null : await this.findAd(manager, dto.adId),
         deliveredAt: null,
       });
-
-      await orderRepository.save(order);
-
+      await orders.save(order);
       order.orderNumber = `ORD-${order.id}`;
-
-      await orderRepository.save(order);
-
-      for (const item of items) {
-        await this.inventoryService.changeStock(manager, {
-          productId: item.productId,
-          quantityChange: -item.quantity,
-          type: InventoryMovementType.ORDER,
-          referenceId: order.id,
-        });
-      }
-
-      const orderItems: OrderItem[] = [];
-
-      for (let i = 0; i < items.length; i++) {
-        const snapshot = orderItemsData[i];
-
-        const orderItem = manager.create(OrderItem, {
-          order,
-          productId: snapshot.productId,
-          productName: snapshot.productName,
-          quantity: snapshot.quantity,
-          unitCost: snapshot.unitCost,
-          unitSalePrice: snapshot.unitSalePrice,
-        });
-
-        orderItems.push(orderItem);
-      }
-
-      await itemRepository.save(orderItems);
-
-      return orderRepository.findOne({
-        where: { id: order.id },
-        relations: {
-          items: true,
-          ad: true,
-        },
-      });
-    });
-
-    if (!createdOrder) {
-      throw new InternalServerErrorException(
-        'The order was saved but could not be reloaded',
+      await this.replaceItems(
+        manager,
+        order,
+        [],
+        dto.items,
+        InventoryMovementType.ORDER,
       );
-    }
-
-    return createdOrder;
+      await this.saveTotal(manager, order);
+      return this.reload(manager, order.id);
+    });
   }
 
   async findAll(query: FindOrdersDto) {
@@ -249,17 +151,24 @@ export class OrdersService {
       );
     }
 
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
     if (query.from) {
       queryBuilder.andWhere('order.createdAt >= :from', {
-        from: query.from,
+        from: dateOnly.test(query.from)
+          ? firstInstantOfDate(query.from)
+          : new Date(query.from),
       });
     }
-
     if (query.to) {
-      const to = /^\d{4}-\d{2}-\d{2}$/.test(query.to)
-        ? `${query.to}T23:59:59.999Z`
-        : query.to;
-      queryBuilder.andWhere('order.createdAt <= :to', { to });
+      if (dateOnly.test(query.to)) {
+        queryBuilder.andWhere('order.createdAt < :to', {
+          to: firstInstantOfDate(shiftDate(query.to, 1)),
+        });
+      } else {
+        queryBuilder.andWhere('order.createdAt <= :to', {
+          to: new Date(query.to),
+        });
+      }
     }
 
     if (query.adId !== undefined) {
@@ -274,7 +183,9 @@ export class OrdersService {
       });
     }
 
-    queryBuilder.orderBy('order.createdAt', 'DESC');
+    queryBuilder
+      .orderBy('order.createdAt', 'DESC')
+      .addOrderBy('order.id', 'DESC');
 
     queryBuilder.skip(skip).take(limit);
 
@@ -282,6 +193,7 @@ export class OrdersService {
 
     return {
       data,
+      dateBasis: 'createdAt',
       meta: {
         total,
         page,
@@ -307,364 +219,210 @@ export class OrdersService {
     return order;
   }
 
-  async deliver(id: number) {
-    await this.dataSource.transaction(async (manager) => {
-      const orderRepository = manager.getRepository(Order);
-
-      const order = await orderRepository
-        .createQueryBuilder('o')
-        .leftJoinAndSelect('o.items', 'items')
-        .where('o.id = :id', { id })
-        .setLock('pessimistic_write')
-        .getOne();
-
-      if (!order) {
-        throw new NotFoundException(`Order with id ${id} not found`);
-      }
-
-      if (order.status !== OrderStatus.PENDING) {
-        throw new BadRequestException(
-          `Only Pending orders can be delivered. Current status: ${order.status}`,
-        );
-      }
-
-      order.status = OrderStatus.DELIVERED;
-      order.deliveredAt = new Date();
-
-      await orderRepository.save(order);
-    });
-
-    return this.findOne(id);
+  deliver(id: number) {
+    return this.update(id, { status: OrderStatus.DELIVERED });
   }
 
-  async cancel(id: number) {
-    await this.dataSource.transaction(async (manager) => {
-      const orderRepository = manager.getRepository(Order);
-
-      const order = await orderRepository
-        .createQueryBuilder('o')
-        .leftJoinAndSelect('o.items', 'items')
-        .where('o.id = :id', { id })
-        .setLock('pessimistic_write')
-        .getOne();
-
-      if (!order) {
-        throw new NotFoundException(`Order with id ${id} not found`);
-      }
-
-      if (order.status === OrderStatus.CANCELLED) {
-        return;
-      }
-
-      if (order.status !== OrderStatus.PENDING) {
-        throw new BadRequestException(
-          `Only Pending orders can be cancelled. Current status: ${String(order.status)}`,
-        );
-      }
-
-      for (const item of order.items) {
-        if (!item.productId) {
-          throw new BadRequestException(
-            'Cannot restore stock for a missing product',
-          );
-        }
-
-        await this.inventoryService.changeStock(manager, {
-          productId: item.productId,
-          quantityChange: item.quantity,
-          type: InventoryMovementType.ORDER_CANCEL,
-          referenceId: order.id,
-        });
-      }
-
-      order.status = OrderStatus.CANCELLED;
-
-      await orderRepository.save(order);
-    });
-
-    return this.findOne(id);
+  cancel(id: number) {
+    return this.update(id, { status: OrderStatus.CANCELLED });
   }
 
   async update(id: number, dto: UpdateOrderDto) {
-    await this.dataSource.transaction(async (manager) => {
-      const orderRepository = manager.getRepository(Order);
-      const itemRepository = manager.getRepository(OrderItem);
-      const productRepository = manager.getRepository(Product);
-      const adRepository = manager.getRepository(Ad);
+    const edits = Object.entries(dto).filter(
+      ([key, value]) => key !== 'status' && value !== undefined,
+    );
+    if (dto.status !== undefined && edits.length) {
+      throw new BadRequestException(
+        'Send status separately from other order changes',
+      );
+    }
 
-      const order = await orderRepository
-        .createQueryBuilder('o')
-        .leftJoinAndSelect('o.items', 'items')
-        .leftJoinAndSelect('o.ad', 'ad')
-        .where('o.id = :id', { id })
-        .setLock('pessimistic_write', undefined, ['o'])
-        .getOne();
+    return this.dataSource.transaction(async (manager) => {
+      const orders = manager.getRepository(Order);
+      const order = await orders.findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!order) throw new NotFoundException('Order not found');
 
-      if (!order) {
-        throw new NotFoundException(`Order with id ${id} not found`);
-      }
-
-      if (order.status === OrderStatus.CANCELLED) {
+      if (dto.status !== undefined) {
+        await this.transition(manager, order, dto.status);
+      } else if (order.status === OrderStatus.CANCELLED) {
         throw new BadRequestException('Cancelled orders cannot be modified');
-      }
-
-      const hasEditableFields =
-        dto.customerName !== undefined ||
-        dto.phone !== undefined ||
-        dto.address !== undefined ||
-        dto.deliveryCost !== undefined ||
-        dto.deliveryCharged !== undefined ||
-        dto.adId !== undefined ||
-        dto.items !== undefined ||
-        dto.isPaymentReceived !== undefined;
-
-      if (order.status === OrderStatus.DELIVERED) {
-        if (!hasEditableFields) {
-          return;
-        }
-
-        const onlyPaymentChange =
-          dto.isPaymentReceived !== undefined &&
-          dto.customerName === undefined &&
-          dto.phone === undefined &&
-          dto.address === undefined &&
-          dto.deliveryCost === undefined &&
-          dto.deliveryCharged === undefined &&
-          dto.adId === undefined &&
-          dto.items === undefined &&
-          dto.status === undefined;
-
-        if (!onlyPaymentChange) {
+      } else if (order.status === OrderStatus.DELIVERED) {
+        if (edits.length !== 1 || dto.isPaymentReceived === undefined) {
           throw new BadRequestException(
             'Delivered orders can only have isPaymentReceived updated',
           );
         }
-
-        order.isPaymentReceived = dto.isPaymentReceived ?? false;
-        await orderRepository.save(order);
-        return;
-      }
-
-      if (dto.status !== undefined) {
-        if (dto.status === OrderStatus.CANCELLED) {
-          if (order.status !== OrderStatus.PENDING) {
-            throw new BadRequestException(
-              `Only Pending orders can be cancelled. Current status: ${String(order.status)}`,
-            );
-          }
-          await this.cancelOrder(manager, order, order.items);
-          return;
+        await orders.update(id, { isPaymentReceived: dto.isPaymentReceived });
+      } else {
+        for (const field of [
+          'customerName',
+          'phone',
+          'orderId',
+          'address',
+        ] as const) {
+          if (dto[field] !== undefined) order[field] = dto[field];
         }
+        if (dto.deliveryCost !== undefined)
+          order.deliveryCost = this.money(dto.deliveryCost);
+        if (dto.deliveryCharged !== undefined)
+          order.deliveryCharged = this.money(dto.deliveryCharged);
+        if (dto.isPaymentReceived !== undefined)
+          order.isPaymentReceived = dto.isPaymentReceived;
+        if (dto.adId !== undefined)
+          order.ad = await this.findAd(manager, dto.adId);
 
-        if (dto.status === OrderStatus.DELIVERED) {
-          if (order.status !== OrderStatus.PENDING) {
-            throw new BadRequestException(
-              `Only Pending orders can be delivered. Current status: ${String(order.status)}`,
-            );
-          }
-          order.status = OrderStatus.DELIVERED;
-          order.deliveredAt = new Date();
-          await orderRepository.save(order);
-          return;
-        }
-
-        throw new BadRequestException(
-          `Invalid status transition from Pending to ${dto.status}`,
-        );
-      }
-
-      if (dto.customerName !== undefined) {
-        order.customerName = dto.customerName;
-      }
-      if (dto.phone !== undefined) {
-        order.phone = dto.phone;
-      }
-      if (dto.address !== undefined) {
-        order.address = dto.address;
-      }
-      if (dto.orderId !== undefined) {
-        order.orderId = dto.orderId;
-      }
-      if (dto.deliveryCost !== undefined) {
-        order.deliveryCost = this.financeService.fromCents(
-          this.financeService.toCents(dto.deliveryCost),
-        );
-      }
-      if (dto.deliveryCharged !== undefined) {
-        order.deliveryCharged = this.financeService.fromCents(
-          this.financeService.toCents(dto.deliveryCharged),
-        );
-      }
-      if (dto.isPaymentReceived !== undefined) {
-        order.isPaymentReceived = dto.isPaymentReceived ?? false;
-      }
-
-      if (dto.adId !== undefined) {
-        const ad = await adRepository.findOneBy({
-          id: dto.adId,
-        });
-
-        if (!ad) {
-          throw new NotFoundException('Ad not found');
-        }
-
-        order.ad = ad;
-      }
-
-      let currentItems = order.items;
-
-      if (dto.items !== undefined) {
-        const newItems = this.normalizeItems(dto.items);
-
-        const oldQuantities = new Map<number, number>();
-
-        for (const item of order.items) {
-          oldQuantities.set(
-            item.productId,
-            (oldQuantities.get(item.productId) ?? 0) + item.quantity,
+        if (dto.items !== undefined) {
+          const oldItems = await this.readItems(manager, id);
+          await this.replaceItems(
+            manager,
+            order,
+            oldItems,
+            dto.items,
+            InventoryMovementType.ORDER_UPDATE,
           );
         }
-
-        const existingItemsMap = new Map(
-          order.items.map((item) => [item.productId, item]),
-        );
-
-        const newQuantities = new Map(
-          newItems.map((item) => [item.productId, item.quantity]),
-        );
-
-        const productIds = Array.from(
-          new Set([...oldQuantities.keys(), ...newQuantities.keys()]),
-        ).sort((a, b) => a - b);
-
-        const products = new Map<number, Product>();
-
-        for (const productId of newQuantities.keys()) {
-          const product = await productRepository.findOneBy({
-            id: productId,
-          });
-
-          if (!product) {
-            throw new NotFoundException(`Product ${productId} not found`);
-          }
-
-          if (!product.isAvailable) {
-            throw new BadRequestException(
-              `Product ${product.name} is unavailable`,
-            );
-          }
-
-          products.set(productId, product);
+        if (
+          dto.items !== undefined ||
+          dto.deliveryCharged !== undefined ||
+          dto.deliveryCost !== undefined
+        ) {
+          await this.saveTotal(manager, order);
+        } else {
+          await orders.save(order);
         }
-
-        for (const productId of productIds) {
-          const oldQuantity = oldQuantities.get(productId) ?? 0;
-          const newQuantity = newQuantities.get(productId) ?? 0;
-          const stockChange = oldQuantity - newQuantity;
-
-          if (stockChange !== 0) {
-            await this.inventoryService.changeStock(manager, {
-              productId,
-              quantityChange: stockChange,
-              type: InventoryMovementType.ORDER_UPDATE,
-              referenceId: order.id,
-            });
-          }
-        }
-
-        const itemsToSave: OrderItem[] = [];
-
-        for (const item of newItems) {
-          const existingItem = existingItemsMap.get(item.productId);
-
-          if (existingItem) {
-            existingItem.quantity = item.quantity;
-            existingItem.unitSalePrice = this.financeService.fromCents(
-              this.financeService.toCents(item.unitSalePrice),
-            );
-            itemsToSave.push(existingItem);
-          } else {
-            const product = products.get(item.productId)!;
-
-            itemsToSave.push(
-              itemRepository.create({
-                order,
-                productId: product.id,
-                productName: product.name,
-                quantity: item.quantity,
-                unitCost: product.costPrice,
-                unitSalePrice: this.financeService.fromCents(
-                  this.financeService.toCents(item.unitSalePrice),
-                ),
-              }),
-            );
-          }
-        }
-
-        const itemsToRemove = order.items.filter(
-          (item) => !newQuantities.has(item.productId),
-        );
-
-        if (itemsToRemove.length > 0) {
-          await itemRepository.remove(itemsToRemove);
-        }
-
-        await itemRepository.save(itemsToSave);
-        currentItems = itemsToSave;
       }
-
-      if (
-        dto.items !== undefined ||
-        dto.deliveryCost !== undefined ||
-        dto.deliveryCharged !== undefined
-      ) {
-        const financials = this.financeService.calculateOrderFinancials(
-          currentItems.map((it) => ({
-            unitSalePrice: it.unitSalePrice,
-            quantity: it.quantity,
-            unitCost: it.unitCost,
-          })),
-          order.deliveryCharged,
-          order.deliveryCost,
-        );
-
-        order.totalAmount = this.financeService.fromCents(
-          financials.productSalesCents + financials.deliveryChargedCents,
-        );
-      }
-
-      await orderRepository.save(order);
+      return this.reload(manager, id);
     });
-
-    return this.findOne(id);
   }
 
-  private async cancelOrder(
+  private async transition(
     manager: EntityManager,
     order: Order,
-    items: OrderItem[],
+    status: OrderStatus,
   ) {
-    if (order.status === OrderStatus.CANCELLED) {
-      return;
+    if (status === OrderStatus.CANCELLED && order.status === status) return;
+    if (
+      order.status !== OrderStatus.PENDING ||
+      status === OrderStatus.PENDING
+    ) {
+      throw new BadRequestException(
+        `Cannot change order status from ${order.status} to ${status}`,
+      );
     }
-
-    for (const item of items) {
-      if (!item.productId) {
-        throw new BadRequestException(
-          'Cannot restore stock for a missing product',
+    if (status === OrderStatus.DELIVERED) {
+      order.deliveredAt ??= new Date();
+    } else {
+      const items = await this.readItems(manager, order.id);
+      const products = await this.inventoryService.lockProducts(
+        manager,
+        items.map((i) => i.productId),
+      );
+      for (const item of items) {
+        await this.inventoryService.changeStock(
+          manager,
+          {
+            productId: item.productId,
+            quantityChange: item.quantity,
+            type: InventoryMovementType.ORDER_CANCEL,
+            referenceId: order.id,
+          },
+          products.get(item.productId),
         );
       }
+    }
+    order.status = status;
+    await manager.getRepository(Order).save(order);
+  }
 
-      await this.inventoryService.changeStock(manager, {
-        productId: item.productId,
-        quantityChange: item.quantity,
-        type: InventoryMovementType.ORDER_CANCEL,
-        referenceId: order.id,
-      });
+  private async replaceItems(
+    manager: EntityManager,
+    order: Order,
+    previous: OrderItem[],
+    input: NormalizedItem[],
+    type: InventoryMovementType.ORDER | InventoryMovementType.ORDER_UPDATE,
+  ) {
+    const repo = manager.getRepository(OrderItem);
+    const items = this.normalizeItems(input);
+    const old = new Map(previous.map((item) => [item.productId, item]));
+    if (old.size !== previous.length) {
+      throw new BadRequestException(
+        'Order contains duplicate product lines and requires review',
+      );
+    }
+    const next = new Map(items.map((item) => [item.productId, item]));
+    const products = await this.inventoryService.lockProducts(manager, [
+      ...old.keys(),
+      ...next.keys(),
+    ]);
+    for (const [productId, product] of products) {
+      const delta =
+        (old.get(productId)?.quantity ?? 0) -
+        (next.get(productId)?.quantity ?? 0);
+      if (delta < 0 && !product.isAvailable) {
+        throw new BadRequestException(
+          `Product ${product.name} is unavailable for additional units`,
+        );
+      }
+      if (delta) {
+        await this.inventoryService.changeStock(
+          manager,
+          {
+            productId,
+            quantityChange: delta,
+            type,
+            referenceId: order.id,
+          },
+          product,
+        );
+      }
     }
 
-    order.status = OrderStatus.CANCELLED;
+    // This relation is written explicitly. Never save an old collection on the parent.
+    const removed = previous.filter((item) => !next.has(item.productId));
+    if (removed.length) await repo.delete(removed.map((item) => item.id));
+    await repo.save(
+      items.map((item) => {
+        const product = products.get(item.productId)!;
+        const row =
+          old.get(item.productId) ??
+          repo.create({
+            order,
+            productId: product.id,
+            productName: product.name,
+            unitCost: product.costPrice,
+          });
+        row.quantity = item.quantity;
+        row.unitSalePrice = this.money(item.unitSalePrice);
+        return row;
+      }),
+    );
+  }
 
+  private readItems(manager: EntityManager, id: number) {
+    return manager.getRepository(OrderItem).find({
+      where: { order: { id } },
+      order: { productId: 'ASC' },
+    });
+  }
+
+  private async saveTotal(manager: EntityManager, order: Order) {
+    const items = await this.readItems(manager, order.id);
+    const totals = this.financeService.calculateOrderFinancials(
+      items,
+      order.deliveryCharged,
+      order.deliveryCost,
+    );
+    order.totalAmount = this.financeService.fromCents(totals.totalRevenueCents);
     await manager.getRepository(Order).save(order);
+  }
+
+  private reload(manager: EntityManager, id: number) {
+    return manager.getRepository(Order).findOneOrFail({
+      where: { id },
+      relations: { items: true, ad: true },
+    });
   }
 }

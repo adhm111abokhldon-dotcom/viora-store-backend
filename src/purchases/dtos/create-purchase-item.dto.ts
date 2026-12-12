@@ -2,7 +2,7 @@ import {
   IsInt,
   IsNumber,
   IsObject,
-  IsOptional,
+  ValidateIf,
   IsPositive,
   Min,
   Validate,
@@ -35,13 +35,13 @@ class ExactlyOneProductSource implements ValidatorConstraintInterface {
 }
 
 export class CreatePurchaseItemDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Type(() => Number)
   @IsInt()
   @IsPositive()
   productId?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsObject()
   @ValidateNested()
   @Type(() => CreatePurchaseProductDto)

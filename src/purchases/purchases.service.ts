@@ -1,11 +1,12 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 
 import { Purchase } from './entities/purchase.entity.js';
 import { PurchaseItem } from './entities/purchase-item.entity.js';
@@ -21,333 +22,221 @@ import { FindPurchasesDto } from './dtos/find-purchases.dto.js';
 @Injectable()
 export class PurchasesService {
   constructor(
-    @InjectRepository(Purchase) private purchaseRepository: Repository<Purchase>,
+    @InjectRepository(Purchase)
+    private purchaseRepository: Repository<Purchase>,
     private readonly inventoryService: InventoryService,
     private readonly cloudinaryService: CloudinaryService,
   ) {}
 
-  // CREATE PURCHASE
+  private readonly logger = new Logger(PurchasesService.name);
+
   async create(dto: CreatePurchaseDto, invoice?: Express.Multer.File) {
-    let invoicePublicId: string | null = null;
-    let invoiceImageUrl: string | null = null;
-
-    // Upload invoice before opening the database transaction.
-    if (invoice) {
-      const uploaded = await this.cloudinaryService.uploadImage(invoice);
-
-      invoicePublicId = uploaded.public_id;
-      invoiceImageUrl = uploaded.secure_url;
-    }
-
+    const uploaded = invoice
+      ? await this.cloudinaryService.uploadImage(invoice)
+      : null;
     try {
-      const result = await this.purchaseRepository.manager.transaction(
+      return await this.purchaseRepository.manager.transaction(
         async (manager) => {
-          const productRepository = manager.getRepository(Product);
-          const purchaseRepository = manager.getRepository(Purchase);
-          const itemRepository = manager.getRepository(PurchaseItem);
-
-          // Prevent adding the same existing product more than once.
-          const existingProductIds = dto.items
-            .flatMap((item) => item.productId === undefined ? [] : [item.productId]);
-
-          if (new Set(existingProductIds).size !== existingProductIds.length) {
-            throw new BadRequestException(
-              'A product can only be added once per purchase.',
-            );
-          }
-
-          // Calculate purchase totals in cents.
-          const productsCostInCents = dto.items.reduce(
-            (sum, item) =>
-              sum + Math.round(item.unitCost * 100) * item.quantity,
-            0,
-          );
-
-          const deliveryCostInCents = Math.round(
-            (dto.deliveryCost ?? 0) * 100,
-          );
-
-          const totalCostInCents =
-            productsCostInCents + deliveryCostInCents;
-
-          // Create purchase first to get its database ID.
-          const purchase = purchaseRepository.create({
+          const repo = manager.getRepository(Purchase);
+          const purchase = repo.create({
             purchaseNumber: null,
-            supplierName: dto.supplierName,
-            purchaseDate: dto.purchaseDate,
-            notes: dto.notes ?? null,
-
-            productsCost: (productsCostInCents / 100).toFixed(2),
-            deliveryCost: (deliveryCostInCents / 100).toFixed(2),
-            totalCost: (totalCostInCents / 100).toFixed(2),
-
-            invoiceImageUrl,
-            invoicePublicId,
+            invoicePublicId: uploaded?.public_id ?? null,
+            invoiceImageUrl: uploaded?.secure_url ?? null,
           });
-
-          const savedPurchase = await purchaseRepository.save(purchase);
-
-          // Generate public purchase number.
-          savedPurchase.purchaseNumber = `PUR-${savedPurchase.id}`;
-
-          await purchaseRepository.save(savedPurchase);
-
-          const purchaseItems: PurchaseItem[] = [];
-
-          for (const item of dto.items) {
-            let product: Product;
-
-            if (item.productId !== undefined) {
-              // Existing product.
-              const existingProduct = await productRepository.findOne({
-                where: { id: item.productId },
-                lock: { mode: 'pessimistic_write' },
-              });
-
-              if (!existingProduct) {
-                throw new NotFoundException(
-                  `Product ${item.productId} was not found.`,
-                );
-              }
-
-              product = existingProduct;
-
-              // Update current cost price.
-              product.costPrice = item.unitCost.toFixed(2);
-
-              product = await productRepository.save(product);
-            } else if (item.newProduct) {
-              // Create new product with zero stock.
-              const slug = await this.generateUniqueSlug(
-                item.newProduct.name,
-                productRepository,
-              );
-
-              product = productRepository.create({
-                productNumber: null,
-                name: item.newProduct.name,
-                brand: item.newProduct.brand ?? null,
-                slug,
-
-                costPrice: item.unitCost.toFixed(2),
-                defaultSalePrice:
-                  item.newProduct.defaultSalePrice.toFixed(2),
-
-                stockQuantity: 0,
-                isAvailable: false,
-                isVisible: false,
-              });
-
-              // First save generates the product ID.
-              product = await productRepository.save(product);
-
-              // Generate public product number.
-              product.productNumber = `PRD-${product.id}`;
-
-              product = await productRepository.save(product);
-            } else {
-              throw new BadRequestException(
-                'Each purchase item must contain productId or newProduct.',
-              );
-            }
-
-            // Add stock through InventoryService.
-            const movement = await this.inventoryService.changeStock(
-              manager,
-              {
-                productId: product.id,
-                quantityChange: item.quantity,
-                type: InventoryMovementType.PURCHASE,
-                referenceId: savedPurchase.id,
-              },
-            );
-
-            // Keep the in-memory product synchronized.
-            product.stockQuantity = movement.newStock;
-            product.isAvailable = movement.newStock > 0;
-
-            // Save historical purchase item.
-            const purchaseItem = itemRepository.create({
-              purchase: savedPurchase,
-              purchaseId: savedPurchase.id,
-
-              product,
-              productId: product.id,
-
-              quantity: item.quantity,
-              unitCost: item.unitCost.toFixed(2),
-            });
-
-            purchaseItems.push(purchaseItem);
-          }
-
-          const savedItems = await itemRepository.save(purchaseItems);
-
-          savedPurchase.items = savedItems;
-
-          return purchaseRepository.findOne({
-            where: { id: savedPurchase.id },
-            relations: {
-              items: {
-                product: true,
-              },
-            },
-          });
+          this.setHeader(purchase, dto);
+          await repo.save(purchase);
+          purchase.purchaseNumber = `PUR-${purchase.id}`;
+          await repo.save(purchase);
+          await this.reconcile(manager, purchase.id, [], dto.items);
+          return this.reload(manager, purchase.id);
         },
       );
-
-      return result;
     } catch (error) {
-      // Database transaction failed: clean up uploaded invoice.
-      if (invoicePublicId) {
-        try {
-          await this.cloudinaryService.deleteImage(invoicePublicId);
-        } catch {
-          // Keep the original database error.
-        }
-      }
-
+      await this.cleanupInvoice(uploaded?.public_id);
       throw error;
     }
   }
 
-  // EDIT PURCHASE
-  // Returns the purchase with updated items and reconciles inventory.
-  // Only allows editing if purchase is not cancelled.
   async edit(id: number, dto: CreatePurchaseDto) {
     return this.purchaseRepository.manager.transaction(async (manager) => {
-      const purchaseRepository = manager.getRepository(Purchase);
-      const itemRepository = manager.getRepository(PurchaseItem);
-      const productRepository = manager.getRepository(Product);
-      const purchase = await purchaseRepository.findOne({
-        where: { id },
-        relations: { items: { product: true } },
-        lock: { mode: 'pessimistic_write' },
-      });
-
-      if (!purchase) {
-        throw new NotFoundException(`Purchase with id ${id} not found`);
-      }
-
-      const productIds = dto.items.flatMap((item) =>
-        item.productId === undefined ? [] : [item.productId],
-      );
-      if (new Set(productIds).size !== productIds.length) {
-        throw new BadRequestException(
-          'A product can only be added once per purchase.',
-        );
-      }
+      const { purchase, items } = await this.lockPurchase(manager, id);
       if (dto.items.some((item) => item.newProduct !== undefined)) {
         throw new BadRequestException(
-          'Cannot edit to add new products in this implementation',
+          'Purchase edits require existing product IDs',
         );
       }
-
-      for (const item of purchase.items) {
-        await this.inventoryService.changeStock(manager, {
-          productId: item.productId,
-          quantityChange: -item.quantity,
-          type: InventoryMovementType.PURCHASE,
-          referenceId: purchase.id,
-        });
-      }
-
-      const purchaseItems: PurchaseItem[] = [];
-      for (const item of dto.items) {
-        if (item.productId === undefined) {
-          throw new BadRequestException(
-            'Each purchase item must contain productId or newProduct.',
-          );
-        }
-
-        const product = await productRepository.findOne({
-          where: { id: item.productId },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (!product) {
-          throw new NotFoundException(
-            `Product ${item.productId} was not found.`,
-          );
-        }
-
-        product.costPrice = item.unitCost.toFixed(2);
-        await productRepository.save(product);
-
-        await this.inventoryService.changeStock(manager, {
-          productId: product.id,
-          quantityChange: item.quantity,
-          type: InventoryMovementType.PURCHASE,
-          referenceId: purchase.id,
-        });
-
-        purchaseItems.push(
-          itemRepository.create({
-            purchase,
-            purchaseId: purchase.id,
-            product,
-            productId: product.id,
-            quantity: item.quantity,
-            unitCost: item.unitCost.toFixed(2),
-          }),
-        );
-      }
-
-      await itemRepository.remove(purchase.items);
-      const savedItems = await itemRepository.save(purchaseItems);
-
-      purchase.supplierName = dto.supplierName;
-      purchase.purchaseDate = dto.purchaseDate;
-      purchase.notes = dto.notes ?? null;
-
-      const productsCostInCents = savedItems.reduce(
-        (sum, item) => sum + Math.round(Number(item.unitCost) * 100) * item.quantity,
-        0,
-      );
-      const deliveryCostInCents = Math.round((dto.deliveryCost ?? 0) * 100);
-      purchase.productsCost = (productsCostInCents / 100).toFixed(2);
-      purchase.deliveryCost = (deliveryCostInCents / 100).toFixed(2);
-      purchase.totalCost = (
-        (productsCostInCents + deliveryCostInCents) / 100
-      ).toFixed(2);
-
-      await purchaseRepository.save(purchase);
-
-      return purchaseRepository.findOne({
-        where: { id: purchase.id },
-        relations: { items: { product: true } },
-      });
+      this.setHeader(purchase, dto);
+      await manager.getRepository(Purchase).save(purchase);
+      await this.reconcile(manager, id, items, dto.items);
+      return this.reload(manager, id);
     });
   }
 
-  // DELETE PURCHASE
-  // Deletes a purchase and releases all reserved inventory.
   async delete(id: number) {
-    return this.purchaseRepository.manager.transaction(async (manager) => {
-      const purchaseRepository = manager.getRepository(Purchase);
-      const itemRepository = manager.getRepository(PurchaseItem);
-      const purchase = await purchaseRepository.findOne({
-        where: { id },
-        relations: { items: { product: true } },
-        lock: { mode: 'pessimistic_write' },
-      });
+    const publicId = await this.purchaseRepository.manager.transaction(
+      async (manager) => {
+        const { purchase, items } = await this.lockPurchase(manager, id);
+        await this.reconcile(manager, id, items, []);
+        await manager.getRepository(Purchase).delete(id);
+        return purchase.invoicePublicId;
+      },
+    );
+    await this.cleanupInvoice(publicId);
+    return { id };
+  }
 
-      if (!purchase) {
-        throw new NotFoundException(`Purchase with id ${id} not found`);
-      }
+  private async cleanupInvoice(publicId?: string | null) {
+    if (!publicId) return;
+    try {
+      await this.cloudinaryService.deleteImage(publicId);
+    } catch (error) {
+      this.logger.warn(
+        `Failed to remove invoice image ${publicId}: ${String(error)}`,
+      );
+    }
+  }
 
-      for (const item of purchase.items) {
-        await this.inventoryService.changeStock(manager, {
-          productId: item.productId,
-          quantityChange: -item.quantity,
-          type: InventoryMovementType.PURCHASE,
-          referenceId: purchase.id,
+  private async lockPurchase(manager: EntityManager, id: number) {
+    const purchase = await manager.getRepository(Purchase).findOne({
+      where: { id },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!purchase)
+      throw new NotFoundException(`Purchase with id ${id} not found`);
+    const items = await manager
+      .getRepository(PurchaseItem)
+      .findBy({ purchaseId: id });
+    return { purchase, items };
+  }
+
+  private setHeader(purchase: Purchase, dto: CreatePurchaseDto) {
+    purchase.supplierName = dto.supplierName;
+    purchase.purchaseDate = dto.purchaseDate;
+    purchase.notes = dto.notes ?? null;
+    const productsCostInCents = dto.items.reduce(
+      (sum, item) => sum + Math.round(item.unitCost * 100) * item.quantity,
+      0,
+    );
+    const deliveryCostInCents = Math.round((dto.deliveryCost ?? 0) * 100);
+    purchase.productsCost = (productsCostInCents / 100).toFixed(2);
+    purchase.deliveryCost = (deliveryCostInCents / 100).toFixed(2);
+    purchase.totalCost = (
+      (productsCostInCents + deliveryCostInCents) /
+      100
+    ).toFixed(2);
+  }
+
+  private async reconcile(
+    manager: EntityManager,
+    purchaseId: number,
+    previous: PurchaseItem[],
+    input: CreatePurchaseDto['items'],
+  ) {
+    const productRepository = manager.getRepository(Product);
+    const itemRepository = manager.getRepository(PurchaseItem);
+    const productIds = input.flatMap((item) =>
+      item.productId === undefined ? [] : [item.productId],
+    );
+    if (new Set(productIds).size !== productIds.length) {
+      throw new BadRequestException(
+        'A product can only be added once per purchase.',
+      );
+    }
+
+    const oldQtyByProductId = new Map<number, number>();
+    for (const item of previous) {
+      oldQtyByProductId.set(
+        item.productId,
+        (oldQtyByProductId.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+    const products = await this.inventoryService.lockProducts(manager, [
+      ...oldQtyByProductId.keys(),
+      ...productIds,
+    ]);
+    const newQtyByProductId = new Map<number, number>();
+    const purchaseItems: PurchaseItem[] = [];
+    for (const item of input) {
+      let productId = item.productId;
+      if (item.newProduct) {
+        const details = item.newProduct;
+        const product = productRepository.create({
+          productNumber: null,
+          name: details.name,
+          brand: details.brand ?? null,
+          slug: await this.generateUniqueSlug(details.name, productRepository),
+          costPrice: item.unitCost.toFixed(2),
+          defaultSalePrice: details.defaultSalePrice.toFixed(2),
+          stockQuantity: 0,
+          isAvailable: false,
+          isVisible: false,
         });
+        await productRepository.save(product);
+        product.productNumber = `PRD-${product.id}`;
+        await productRepository.save(product);
+        productId = product.id;
+        products.set(productId, product);
       }
+      if (productId === undefined)
+        throw new BadRequestException('Missing purchase product');
+      newQtyByProductId.set(productId, item.quantity);
+      purchaseItems.push(
+        itemRepository.create({
+          purchaseId,
+          productId,
+          quantity: item.quantity,
+          unitCost: item.unitCost.toFixed(2),
+        }),
+      );
+    }
 
-      await itemRepository.remove(purchase.items);
-      await purchaseRepository.delete(id);
-      return { id };
+    // Apply the net difference only. Units already reserved or sold stay consumed.
+    for (const [productId, product] of products) {
+      const oldQty = oldQtyByProductId.get(productId) ?? 0;
+      const newQty = newQtyByProductId.get(productId) ?? 0;
+      const quantityDifference = newQty - oldQty;
+      if (quantityDifference === 0) continue;
+      await this.inventoryService.changeStock(
+        manager,
+        {
+          productId,
+          quantityChange: quantityDifference,
+          type: InventoryMovementType.PURCHASE,
+          referenceId: purchaseId,
+        },
+        product,
+      );
+    }
+    if (previous.length) await itemRepository.delete({ purchaseId });
+    if (purchaseItems.length) await itemRepository.save(purchaseItems);
+    await this.refreshCosts(manager, [...products.keys()]);
+  }
+
+  private async refreshCosts(manager: EntityManager, ids: number[]) {
+    // Products are still locked. An inner join leaves the last known cost
+    // untouched when there is no remaining invoice for a product.
+    await manager.query(
+      `
+      UPDATE products AS product
+      SET "costPrice" = latest."unitCost", "updatedAt" = now()
+      FROM (
+        SELECT DISTINCT ON (item."productId") item."productId", item."unitCost"
+        FROM purchase_items item
+        JOIN purchases p ON p.id = item."purchaseId"
+        WHERE item."productId" = ANY($1::int[])
+        ORDER BY item."productId", p."purchaseDate" DESC, p.id DESC
+      ) latest
+      WHERE product.id = latest."productId"
+        AND product."costPrice" IS DISTINCT FROM latest."unitCost"
+    `,
+      [ids],
+    );
+  }
+
+  private reload(manager: EntityManager, id: number) {
+    return manager.getRepository(Purchase).findOneOrFail({
+      where: { id },
+      relations: { items: { product: true } },
     });
   }
 
@@ -358,8 +247,7 @@ export class PurchasesService {
 
     const skip = (page - 1) * limit;
 
-    const queryBuilder = this.purchaseRepository
-      .createQueryBuilder('purchase');
+    const queryBuilder = this.purchaseRepository.createQueryBuilder('purchase');
 
     queryBuilder
       .leftJoinAndSelect('purchase.items', 'item')
@@ -368,7 +256,7 @@ export class PurchasesService {
     // Search by purchase number, supplier name or product name
     if (query.search?.trim()) {
       queryBuilder.andWhere(
-        `(purchase.purchaseNumber ILIKE :search OR purchase.supplierName ILIKE :search OR product.name ILIKE :search)`,
+        `(purchase.purchaseNumber ILIKE :search OR purchase.supplierName ILIKE :search OR EXISTS (SELECT 1 FROM purchase_items pi JOIN products p ON p.id = pi."productId" WHERE pi."purchaseId" = purchase.id AND p.name ILIKE :search))`,
         {
           search: `%${query.search.trim()}%`,
         },
@@ -395,12 +283,17 @@ export class PurchasesService {
 
     // Filter by product
     if (query.productId !== undefined) {
-      queryBuilder.andWhere('item.productId = :productId', {
-        productId: query.productId,
-      });
+      queryBuilder.andWhere(
+        'EXISTS (SELECT 1 FROM purchase_items pi WHERE pi."purchaseId" = purchase.id AND pi."productId" = :productId)',
+        {
+          productId: query.productId,
+        },
+      );
     }
 
-    queryBuilder.orderBy('purchase.createdAt', 'DESC');
+    queryBuilder
+      .orderBy('purchase.createdAt', 'DESC')
+      .addOrderBy('purchase.id', 'DESC');
 
     // Pagination
     queryBuilder.skip(skip).take(limit);
@@ -437,15 +330,18 @@ export class PurchasesService {
     name: string,
     productRepository: Repository<Product>,
   ): Promise<string> {
-    const baseSlug = name
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'product';
+    const baseSlug =
+      name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'product';
 
-    let slug = baseSlug;
+    let slug = ['search', 'storefront'].includes(baseSlug)
+      ? `${baseSlug}-product`
+      : baseSlug;
     let counter = 2;
 
     while (

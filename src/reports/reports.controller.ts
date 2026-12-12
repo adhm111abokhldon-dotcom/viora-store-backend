@@ -39,6 +39,23 @@ export class ReportsController {
     return this.withRangeMetadata(data, resolvedRange);
   }
 
+  @Get('collections')
+  async getCollections(
+    @Query('range') range?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const dates = resolveDateRange(
+      range ?? (from || to ? 'custom' : 'max'),
+      from,
+      to,
+    );
+    return this.withRangeMetadata(
+      await this.reportsService.getCollections(dates),
+      dates,
+    );
+  }
+
   @Get('delivery-metrics')
   async getDeliveryMetrics(
     @Query('range') range?: string,
@@ -58,10 +75,7 @@ export class ReportsController {
     @Query('limit', new DefaultValuePipe(5), ParseIntPipe) limit = 5,
   ) {
     const resolvedRange = resolveDateRange(range, from, to);
-    const data = await this.reportsService.getTopProducts(
-      resolvedRange,
-      limit,
-    );
+    const data = await this.reportsService.getTopProducts(resolvedRange, limit);
     return this.withRangeMetadata(data, resolvedRange);
   }
 
@@ -99,11 +113,10 @@ export class ReportsController {
     @Query('to') to?: string,
   ) {
     const resolvedRange = resolveDateRange(range, from, to);
-    const data =
-      await this.advertisingPerformanceService.getDailyPerformance(
-        adId,
-        resolvedRange,
-      );
+    const data = await this.advertisingPerformanceService.getDailyPerformance(
+      adId,
+      resolvedRange,
+    );
     return this.withRangeMetadata(data, resolvedRange);
   }
 }

@@ -54,9 +54,7 @@ export class Purchase {
   @Column({ type: 'varchar', unique: true, length: 30, nullable: true })
   purchaseNumber: string | null;
 
-  @OneToMany(() => PurchaseItem, (item) => item.purchase, {
-    cascade: true,
-  })
+  @OneToMany(() => PurchaseItem, (item) => item.purchase)
   items: PurchaseItem[];
 
   @CreateDateColumn()
