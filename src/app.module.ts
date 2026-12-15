@@ -29,13 +29,9 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
 
       useFactory: (configService: ConfigService) => {
         const env = configService.get<string>('NODE_ENV');
-        // Keep the local development workflow, default other runs to migrations.
-        const localSync =
-          env === 'development' ||
-          (!env &&
-            ['start', 'start:dev', 'start:debug'].includes(
-              process.env.npm_lifecycle_event ?? '',
-            ));
+        // Local databases created by synchronize may have no migration history.
+        // Never rebuild populated columns or replay the initial schema on startup.
+        const runMigrations = env === 'test' || env === 'production';
         return {
           type: 'postgres',
 
@@ -48,8 +44,9 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
           autoLoadEntities: true,
 
           extra: { options: '-c timezone=UTC' },
-          synchronize: localSync,
-          migrationsRun: !localSync,
+          synchronize: false,
+          migrationsRun: runMigrations,
+          installExtensions: runMigrations,
           migrations: [
             join(
               import.meta.dirname,

@@ -14,6 +14,9 @@ import { Product } from '../../products/entities/product.entity.js';
 @Entity('order_items')
 @Index('IDX_ORDER_ITEMS_ORDER', ['order'])
 export class OrderItem {
+  // Hydrated in a single batch for order reads, never persisted.
+  productImageUrl?: string | null;
+
   @PrimaryGeneratedColumn()
   id: number;
 

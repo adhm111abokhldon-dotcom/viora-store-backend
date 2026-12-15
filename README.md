@@ -25,7 +25,7 @@
 
 Viora Store uses NestJS, TypeORM and PostgreSQL. See the [API reference](docs/api-reference.md), [business rules](docs/business-logic.md), [database schema](docs/database-schema.md) and [frontend handoff](docs/frontend-handoff.md).
 
-Use `NODE_ENV=production` for migrations in deployed environments. Local development uses schema synchronization with `NODE_ENV=development` or when running `npm start`, `start:dev` or `start:debug` without a configured environment. Keep those commands pointed at a development database.
+Schema synchronization is disabled. Only `NODE_ENV=production` and `NODE_ENV=test` run migrations on startup. For a fresh local database or a local database with complete TypeORM migration history, verify the connection settings and use `npm run migration:run` before starting Nest. If tables exist but the migrations table is empty, follow the [local orders schema guide](docs/local-orders-schema.md) before starting the API.
 
 ## Project setup
 

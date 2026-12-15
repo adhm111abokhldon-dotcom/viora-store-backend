@@ -8,6 +8,9 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { CloudinaryService } from '../src/cloudinary/cloudinary.service.js';
 import { hasTestDatabase } from './test-database.js';
+import { ObjectId } from 'mongodb';
+import { importOrders } from '../src/legacy/importer.js';
+import type { LegacyOrder } from '../src/legacy/source.js';
 
 describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   let app: INestApplication<App>;
@@ -32,7 +35,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     await app.init();
     db = app.get(DataSource);
     expect(db.options.synchronize).toBe(false);
-    expect(db.migrations.length).toBeGreaterThanOrEqual(3);
+    expect(db.migrations.length).toBeGreaterThanOrEqual(5);
     const config = app.get(ConfigService);
     config.set('WINDSOR_API_KEY', 'mock');
     config.set('WINDSOR_FACEBOOK_ACCOUNT_ID', 'mock');
@@ -101,6 +104,224 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     );
 
   it('GET /api', () => api().get('/api').expect(200).expect('Hello World!'));
+
+  describe('legacy order import', () => {
+    const productId = new ObjectId();
+    const mapping = {
+      products: [{ mongoProductId: String(productId), productId: 1 }],
+    };
+    const legacy = (
+      orderNumber: number,
+      status: LegacyOrder['status'],
+    ): LegacyOrder => ({
+      _id: new ObjectId(),
+      orderNumber,
+      status,
+      customer: 'Original',
+      phone: '001234',
+      createdAt: new Date('2024-01-31T21:59:59.987Z'),
+      updatedAt: new Date('2024-02-02T12:00:00.123Z'),
+      deliveryCost: 3.25,
+      deliveryCharged: 1.5,
+      total: 22,
+      items: [
+        {
+          productId,
+          name: 'Original name',
+          quantity: 2,
+          unitPrice: 10.25,
+          unitCost: 4.5,
+        },
+      ],
+    });
+    const source = (...orders: LegacyOrder[]) => ({
+      orders,
+      products: [{ _id: productId, productNumber: 99, name: 'Current name' }],
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('previews without writing and imports final snapshots once across Beirut midnight', async () => {
+      await buy(newItem('A'));
+      const native = await order([line(1)]);
+      const before = await movements();
+      const old = {
+        ...legacy(42, 'Delivered'),
+        deliveredAt: new Date('2024-01-31T22:00:00.012Z'),
+        campaign: { key: 'ignored' },
+      };
+      const undated = legacy(43, 'Delivered');
+      const batch = source(
+        old,
+        undated,
+        legacy(44, 'Cancelled'),
+        legacy(45, 'Pending'),
+      );
+      const preview = await importOrders(db, batch, mapping);
+      expect(preview.report).toMatchObject({
+        eligible: 3,
+        byStatus: { Delivered: 2, Cancelled: 1, Pending: 1 },
+        deliveredMissingDeliveredAt: [String(undated._id)],
+        byCreationMonthBeirut: { '2024-01': { Delivered: 2 } },
+      });
+      expect(await db.query('SELECT id FROM orders')).toEqual([{ id: 1 }]);
+      expect((await importOrders(db, batch, mapping, true)).imported).toBe(3);
+      expect((await api().get('/api/orders/1')).body).toEqual(native);
+      const imported = (await api().get('/api/orders/2').expect(200)).body;
+      expect(imported).toMatchObject({
+        orderNumber: 'LEG-42',
+        legacyOrderNumber: '42',
+        legacyMongoId: String(old._id),
+        customerName: 'Original',
+        phone: '001234',
+        status: 'delivered',
+        address: null,
+        isPaymentReceived: null,
+        ad: null,
+        createdAt: old.createdAt.toISOString(),
+        deliveredAt: old.deliveredAt.toISOString(),
+        updatedAt: old.updatedAt!.toISOString(),
+        totalAmount: '22.00',
+        deliveryCost: '3.25',
+        deliveryCharged: '1.50',
+        items: [
+          {
+            productName: 'Original name',
+            productId: 1,
+            quantity: 2,
+            unitCost: '4.50',
+            unitSalePrice: '10.25',
+          },
+        ],
+      });
+      expect((await api().get('/api/orders/3')).body.deliveredAt).toBeNull();
+      expect((await api().get('/api/orders/4')).body.status).toBe('cancelled');
+      const day1 = '?from=2024-01-31&to=2024-01-31';
+      const day2 = '?from=2024-02-01&to=2024-02-01';
+      expect((await api().get('/api/orders' + day1)).body.meta.total).toBe(3);
+      expect((await api().get('/api/orders' + day2)).body.meta.total).toBe(0);
+      expect(
+        (await api().get('/api/reports' + day1)).body.deliveredWithoutDate,
+      ).toBe(1);
+      await api()
+        .patch('/api/orders/2')
+        .send({ isPaymentReceived: false })
+        .expect(403);
+      expect(
+        (await api().get('/api/reports' + day2)).body.summary.productRevenue,
+      ).toBe('0.00');
+      expect(
+        (await api().get('/api/reports' + day1)).body.summary,
+      ).toMatchObject({
+        deliveredOrders: 2,
+        productRevenue: '41.00',
+        profitBeforeAdvertising: '19.50',
+        grossUnreceivedAmount: '0.00',
+      });
+      const gross = async () =>
+        (await api().get('/api/reports/collections')).body
+          .grossUnreceivedAmount;
+      expect(await gross()).toBe('0.00');
+      await db.query(
+        `INSERT INTO ads ("externalAdId","adName") VALUES ('current','Current')`,
+      );
+      vi.stubEnv('LEGACY_ADMIN_TOKEN', 'test-secret');
+      const patch = (id: number, body: object) =>
+        api()
+          .patch('/api/orders/' + id + '/legacy-details')
+          .set('x-legacy-admin-token', 'test-secret')
+          .send(body);
+      await api()
+        .patch('/api/orders/2/legacy-details')
+        .send({ address: 'test' })
+        .expect(403);
+      await patch(1, { address: 'test' }).expect(400);
+      await patch(2, { status: 'pending' }).expect(400);
+      await patch(2, { address: 'discard', adId: 99 }).expect(404);
+      await patch(2, {
+        address: 'Beirut',
+        adId: 1,
+        isPaymentReceived: false,
+      }).expect(200);
+      expect(await gross()).toBe('22.00');
+      await api().delete('/api/orders/4').expect(200);
+      expect((await importOrders(db, batch, mapping, true)).imported).toBe(0);
+      await api().get('/api/orders/4').expect(404);
+      expect((await api().get('/api/orders/2')).body).toEqual({
+        ...imported,
+        address: 'Beirut',
+        ad: expect.objectContaining({ id: 1 }),
+        isPaymentReceived: false,
+      });
+      await patch(2, { isPaymentReceived: true }).expect(200);
+      expect(await gross()).toBe('0.00');
+      expect(await movements()).toEqual(before);
+      expect(await stock()).toEqual([9]);
+    });
+
+    it('rejects ambiguous, missing, conflicting and mismatched rows', async () => {
+      await buy(newItem('A'), newItem('B'));
+      const bad = legacy(5, 'Delivered');
+      bad.total = 99;
+      const other = legacy(5, 'Cancelled');
+      other.items[0].productId = new ObjectId();
+      const batch = source(bad, other);
+      const result = await importOrders(
+        db,
+        batch,
+        {
+          products: [
+            ...mapping.products,
+            { mongoProductId: String(productId), productId: 2 },
+          ],
+        },
+        true,
+      );
+      expect(result.imported).toBe(0);
+      expect(result.report.numberingConflicts).toHaveLength(2);
+      expect(result.report.financialDiscrepancies[0]).toMatchObject({
+        sourceTotal: 99,
+        computedTotal: '22.00',
+      });
+      expect(result.report.unmatchedProducts.map((p) => p.reason)).toEqual([
+        'ambiguous mapping',
+        'unmapped product',
+      ]);
+      expect(await stock()).toEqual([10, 10]);
+    });
+
+    it('requires reviewed pending quantities and reserves exactly once before cancellation', async () => {
+      await buy(newItem('A'));
+      const pending = legacy(77, 'Pending');
+      const data = source(pending);
+      const reserve = (quantity: number) =>
+        importOrders(
+          db,
+          data,
+          {
+            ...mapping,
+            reservePending: [
+              {
+                mongoOrderId: String(pending._id),
+                items: [{ productId: 1, quantity }],
+              },
+            ],
+          },
+          true,
+        );
+      expect((await reserve(1)).imported).toBe(0);
+      expect((await reserve(2)).imported).toBe(1);
+      expect((await reserve(2)).imported).toBe(0);
+      expect(await stock()).toEqual([8]);
+      await api().patch('/api/orders/1/cancel').expect(200);
+      await api().patch('/api/orders/1/cancel').expect(200);
+      expect(await stock()).toEqual([10]);
+      expect(
+        (await movements()).map(
+          (m: { quantityChange: number }) => m.quantityChange,
+        ),
+      ).toEqual([10, -2, 2]);
+    });
+  });
 
   it('removes a $20 line permanently and returns one unit', async () => {
     await buy(newItem('A'), newItem('B'));
@@ -171,6 +392,139 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     );
     expect(await stock()).toEqual([1, 1]);
     expect(await movements()).toHaveLength(10);
+  });
+
+  it('returns the first persisted image on both paginated and single orders', async () => {
+    await buy(newItem('A'), newItem('B'));
+    await order([line(1), line(2)]);
+    await db.query(`INSERT INTO product_images ("productId","publicId",url,type,"sortOrder") VALUES
+      (2,'main','later','main',3),(2,'a','first','detail',0),(2,'b','tie','detail',0)`);
+    await order([line(2)]);
+    const first = await api().get('/api/orders?limit=1').expect(200);
+    expect(first.body.meta).toMatchObject({ total: 2, totalPages: 2 });
+    expect(first.body.data).toHaveLength(1);
+    expect(first.body.data[0].id).toBe(2);
+    const list = await api().get('/api/orders?limit=1&page=2').expect(200);
+    expect(list.body.meta).toMatchObject({ total: 2, totalPages: 2 });
+    expect(list.body.data).toHaveLength(1);
+    const detail = await api().get('/api/orders/1').expect(200);
+    expect(list.body.data[0].items).toEqual(detail.body.items);
+    expect(detail.body.items).toMatchObject([
+      { productId: 1, productImageUrl: null },
+      { productId: 2, productImageUrl: 'first' },
+    ]);
+  });
+
+  it('reads an imported snapshot with Mongo metadata and no surviving product', async () => {
+    // Simulate a legacy database variant on the disposable fixture only.
+    await db.query('ALTER TABLE orders ADD COLUMN "legacyRecord" jsonb');
+    await db.query(
+      'ALTER TABLE order_items ALTER COLUMN "productId" DROP NOT NULL',
+    );
+    try {
+      await db.query(`INSERT INTO orders ("orderId","customerName",phone,address,"totalAmount","legacyRecord")
+        VALUES ('OLD-1','Old','123','Beirut',20,'{"_id":{"$oid":"507f1f77bcf86cd799439011"},"items":[{"image":"stale"}]}')`);
+      await db.query(`INSERT INTO order_items ("orderId","productId","productName",quantity,"unitCost","unitSalePrice")
+        VALUES (1,NULL,'Historical',1,5,20)`);
+      const detail = (await api().get('/api/orders/1').expect(200)).body;
+      expect(detail.items[0]).toMatchObject({
+        productName: 'Historical',
+        productImageUrl: null,
+      });
+      expect(detail).not.toHaveProperty('legacyRecord');
+      expect(
+        (await api().get('/api/orders').expect(200)).body.data[0].items,
+      ).toEqual(detail.items);
+    } finally {
+      await db.query('DELETE FROM order_items WHERE "productId" IS NULL');
+      await db.query(
+        'ALTER TABLE order_items ALTER COLUMN "productId" SET NOT NULL',
+      );
+      await db.query('ALTER TABLE orders DROP COLUMN "legacyRecord"');
+    }
+  });
+
+  it('archives only cancelled orders and restores without moving stock', async () => {
+    await buy(newItem('A', 2));
+    await db.query(
+      `INSERT INTO ads ("externalAdId","adName") VALUES ('test','Test')`,
+    );
+    await order([line(1, 2)], { adId: 1 });
+    await api().delete('/api/orders/1').expect(400);
+    await api().patch('/api/orders/1/cancel').expect(200);
+    const ledger = () =>
+      db.query('SELECT * FROM inventory_movements ORDER BY id');
+    const before = await ledger();
+    expect(await stock()).toEqual([2]);
+    const remove = () =>
+      api().delete('/api/orders/1').expect(200, { id: 1, deleted: true });
+    await Promise.all([remove(), remove()]);
+    await api().get('/api/orders/1').expect(404);
+    await api().patch('/api/orders/1/cancel').expect(404);
+    expect((await api().get('/api/orders')).body.meta.total).toBe(0);
+    const summary = async () =>
+      (await api().get('/api/reports?range=max').expect(200)).body.summary;
+    expect(await summary()).toMatchObject({
+      totalOrders: 0,
+      cancelledOrders: 0,
+      grossUnreceivedAmount: '0.00',
+    });
+    const ads = (
+      await api().get('/api/advertising-performance?range=max').expect(200)
+    ).body;
+    expect(ads.summary.linkedOrders).toBe(0);
+    expect(ads.data[0].linkedOrders).toEqual([]);
+    expect(await ledger()).toEqual(before);
+    const restore = () =>
+      api()
+        .patch('/api/orders/1/restore')
+        .expect(200, { id: 1, deleted: false });
+    await Promise.all([restore(), restore()]);
+    const response = await api().get('/api/orders/1').expect(200);
+    expect(response.body.status).toBe('cancelled');
+    expect(response.body.items[0].productImageUrl).toBeNull();
+    expect(await ledger()).toEqual(before);
+    expect(await stock()).toEqual([2]);
+    expect(await summary()).toMatchObject({
+      totalOrders: 1,
+      cancelledOrders: 1,
+      deliveredOrders: 0,
+      productRevenue: '0.00',
+    });
+  });
+
+  it('collects and undoes collection without changing any other order field, dates, profit or inventory', async () => {
+    await buy(newItem('A'));
+    await order([line(1)], { deliveryCharged: 2 });
+    await order([line(1, 2)]);
+    await order([line(1)]);
+    await api().patch('/api/orders/1/deliver').expect(200);
+    await api().patch('/api/orders/2/deliver').expect(200);
+    await api().delete('/api/orders/1').expect(400);
+    await api().patch('/api/orders/1/restore').expect(400);
+    const report = async () =>
+      (await api().get('/api/reports?range=max').expect(200)).body;
+    const initial = await report();
+    expect(initial.summary.grossUnreceivedAmount).toBe('62.00');
+    expect((await api().get('/api/orders?limit=1')).body.data).toHaveLength(1);
+    const read = async () =>
+      (await api().get('/api/orders/1').expect(200)).body;
+    const original = await read();
+    const history = await movements();
+    for (const paid of [true, true, false]) {
+      await api()
+        .patch('/api/orders/1')
+        .send({ isPaymentReceived: paid })
+        .expect(200);
+      expect(await read()).toEqual({ ...original, isPaymentReceived: paid });
+      const current = await report();
+      expect(current.financials).toEqual(initial.financials);
+      expect(current.summary.grossUnreceivedAmount).toBe(
+        paid ? '40.00' : '62.00',
+      );
+      expect(await movements()).toEqual(history);
+      expect(await stock()).toEqual([6]);
+    }
   });
 
   it('serializes competing cancellation routes and reverses stock exactly once', async () => {
@@ -419,6 +773,75 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
   });
 
+  it('matches daily and monthly sales to delivered creation dates across Beirut midnight', async () => {
+    await buy(newItem('A'));
+    for (const price of [10, 20, 30, 40, 50]) {
+      await order([line(1, 1, price)], { deliveryCost: 2, deliveryCharged: 1 });
+    }
+    for (const id of [1, 2, 3])
+      await api()
+        .patch('/api/orders/' + id + '/deliver')
+        .expect(200);
+    await api().patch('/api/orders/4/cancel').expect(200);
+    await db.query(`UPDATE orders SET "createdAt"=CASE
+      WHEN id=1 THEN timestamp '2024-01-31 21:59:59.999'
+      WHEN id=3 THEN timestamp '2024-02-01 22:00:00'
+      ELSE timestamp '2024-01-31 22:00:00' END,
+      "deliveredAt"=CASE WHEN id=1 THEN timestamp '2024-03-15 09:00' END`);
+    const dates = () =>
+      db.query('SELECT id,"createdAt","deliveredAt" FROM orders ORDER BY id');
+    const original = await dates();
+    const range = '?from=2024-01-31&to=2024-02-02';
+    const get = async (path: string) =>
+      (
+        await api()
+          .get('/api/reports' + path + range)
+          .expect(200)
+      ).body;
+    const report = await get('');
+    expect(report).toMatchObject({
+      dateBasis: 'createdAt',
+      deliveredWithoutDate: 2,
+      summary: {
+        deliveredOrders: 3,
+        productRevenue: '60.00',
+        customerTotal: '63.00',
+        profitBeforeAdvertising: '42.00',
+      },
+    });
+    const days = await get('/sales-by-day');
+    const months = await get('/sales-by-month');
+    expect(days).toMatchObject([
+      { date: '2024-01-31', productRevenue: '10.00' },
+      { date: '2024-02-01', productRevenue: '20.00' },
+      { date: '2024-02-02', productRevenue: '30.00' },
+    ]);
+    expect(months).toMatchObject([
+      { date: '2024-01', deliveredOrders: 1, profitBeforeAdvertising: '4.00' },
+      { date: '2024-02', deliveredOrders: 2, profitBeforeAdvertising: '38.00' },
+    ]);
+    for (const series of [days, months]) {
+      for (const key of [
+        'productRevenue',
+        'customerTotal',
+        'productProfit',
+        'profitBeforeAdvertising',
+        'netProfitAfterAdvertising',
+      ]) {
+        expect(
+          series
+            .reduce(
+              (sum: number, row: Record<string, string>) =>
+                sum + Number(row[key]),
+              0,
+            )
+            .toFixed(2),
+        ).toBe(report.summary[key]);
+      }
+    }
+    expect(await dates()).toEqual(original);
+  });
+
   it('uses Beirut half-open days, delivered profit, creation cohorts and independent payment status', async () => {
     await buy(newItem('A', 10, 3.25));
     await order([line(1, 2, 10.15)], {
@@ -434,23 +857,29 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     const before = '?from=2026-03-28&to=2026-03-28';
     expect((await api().get('/api/orders' + before)).body.meta.total).toBe(1);
     expect((await api().get('/api/orders' + day)).body.meta.total).toBe(0);
-    const yesterday = (
+    const report = (
       await api()
         .get('/api/reports' + before)
         .expect(200)
     ).body;
-    expect(yesterday).toMatchObject({
-      delivered: 1,
-      summary: { deliveredOrders: 0, productRevenue: '0.00' },
-    });
-    const report = (
-      await api()
-        .get('/api/reports' + day)
-        .expect(200)
-    ).body;
-    expect(report).toMatchObject({
+    expect(
+      (
+        await api()
+          .get('/api/reports' + day)
+          .expect(200)
+      ).body,
+    ).toMatchObject({
       delivered: 0,
-      dateBasis: 'deliveredAt',
+      summary: {
+        deliveredOrders: 0,
+        productRevenue: '0.00',
+        grossUnreceivedAmount: '21.41',
+      },
+    });
+    expect(report).toMatchObject({
+      delivered: 1,
+      collectionsDateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
       orderStatusDateBasis: 'createdAt',
       summary: {
         deliveredOrders: 1,
@@ -461,18 +890,18 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         customerTotal: '21.41',
         productProfit: '9.79',
         profitBeforeAdvertising: '10.90',
-        grossUnreceivedAmount: '21.41',
-        unreceivedOrders: 1,
+        grossUnreceivedAmount: '0.00',
+        unreceivedOrders: 0,
       },
     });
     expect(
-      (await api().get('/api/reports/sales-by-day' + day)).body[0],
+      (await api().get('/api/reports/sales-by-day' + before)).body[0],
     ).toMatchObject({
-      date: '2026-03-29',
+      date: '2026-03-28',
       sales: '21.41',
       productProfit: '9.79',
       profitBeforeAdvertising: '10.90',
-      dateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
     });
     expect(
       (await api().get('/api/reports/collections')).body.grossUnreceivedAmount,
@@ -484,7 +913,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     expect(
       (await api().get('/api/reports/collections')).body.grossUnreceivedAmount,
     ).toBe('0.00');
-    expect((await api().get('/api/reports' + day)).body.financials).toEqual(
+    expect((await api().get('/api/reports' + before)).body.financials).toEqual(
       report.financials,
     );
     expect(await stock()).toEqual([8]);
@@ -497,9 +926,9 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     ).toBe(0);
   });
 
-  it('reconciles full-filter ad totals with product reports, separates cohorts and uses equal per-unit delivery', async () => {
+  it('reconciles full-filter ad totals with product reports, uses creation dates and equal per-unit delivery', async () => {
     await db.query(
-      `INSERT INTO ads ("externalAdId","adName") VALUES ('first','Serum 1'),('second','Serum 2'),('other','Mask')`,
+      `INSERT INTO ads ("externalAdId","adName","campaignId","campaignName") VALUES ('first','Serum 1','a','Winter'),('second','Serum 2','b','Summer'),('other','Mask',null,null)`,
     );
     await db.query(`INSERT INTO windsor_ad_daily_spend ("adId",date,amount) VALUES
       (1,'2026-01-01',5),(1,'2026-01-02',5.01),(2,'2026-01-02',4),(3,'2025-12-01',12)`);
@@ -518,7 +947,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     await api().patch('/api/orders/1/deliver').expect(200);
     await api().patch('/api/orders/2/deliver').expect(200);
     await db.query(
-      `UPDATE orders SET "createdAt"='2026-01-01 10:00', "deliveredAt"=CASE WHEN status='delivered' THEN timestamp '2026-01-02 13:00' END`,
+      `UPDATE orders SET "createdAt"='2026-01-01 10:00', "deliveredAt"=CASE WHEN id=1 THEN timestamp '2026-01-02 13:00' END`,
     );
     const adList = (
       await api().get('/api/ads?search=Serum&limit=1').expect(200)
@@ -542,6 +971,10 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         .expect(200)
     ).body;
     expect(result.data).toHaveLength(1);
+    expect(result.campaigns).toMatchObject([
+      { campaignName: 'Winter', adCount: 1, advertisingSpend: '10.01' },
+      { campaignName: 'Summer', adCount: 1, advertisingSpend: '4.00' },
+    ]);
     expect(result.meta.total).toBe(2);
     expect(result.summary).toMatchObject({
       adCount: 2,
@@ -564,11 +997,11 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         .get('/api/advertising-performance/1' + period)
         .expect(200)
     ).body;
-    expect(daily.dailyData[0]).toMatchObject({
-      deliveredOrders: 0,
-      advertisingSpend: '5.00',
-    });
     expect(daily.dailyData[1]).toMatchObject({
+      deliveredOrders: 0,
+      advertisingSpend: '5.01',
+    });
+    expect(daily.dailyData[0]).toMatchObject({
       deliveredOrders: 2,
       productRevenue: '70.00',
       productProfit: '45.99',
@@ -606,7 +1039,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         .expect(200)
     ).body;
     expect(day2.summary).toMatchObject({
-      deliveredOrders: 2,
+      deliveredOrders: 0,
       linkedOrders: 0,
       advertisingSpend: '9.01',
     });

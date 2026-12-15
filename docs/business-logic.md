@@ -20,7 +20,7 @@ Invoice upload precedes creation. A failed creation removes the upload. Deletion
 
 ## Financial fields
 
-Amounts are USD, calculated in cents or PostgreSQL exact numeric sums and returned as two-decimal strings. Delivered orders with a delivery timestamp contribute to realized sales.
+Amounts are USD, calculated in cents or PostgreSQL exact numeric sums and returned as two-decimal strings. Only delivered orders contribute to sales, including those with unknown delivery times.
 
 | Field | Calculation |
 | --- | --- |
@@ -41,8 +41,8 @@ The courier settlement formula remains undefined. The collections figure is a cu
 
 Timestamps use UTC storage. Date-only inputs and daily grouping use `Asia/Beirut`. Local days start inclusively and end at the first instant of the next local day, including DST transitions. Calendar columns such as purchase date and Windsor spend date compare directly to the inclusive dates.
 
-- Financial summaries, product metrics, realized ad revenue and daily sales use `deliveredAt`. Missing delivery times are excluded from time-based realized results.
-- Order lists, status counts, delivery rate and acquisition cohorts use `createdAt`. An earlier order can be delivered during a period with no newly created orders.
+- Sales and profit summaries, product metrics, advertising revenue and daily and monthly charts filter delivered orders by `createdAt` in Beirut. An order delivered later contributes to its creation period. A null `deliveredAt` does not affect sales eligibility.
+- Order lists, status counts and delivery rate use `createdAt` across statuses. Dated courier collection filters still use `deliveredAt`.
 - Spend uses Windsor's source date. Daily spend appears on that day even if delivery occurs on another day.
 
 ## Exact allocations

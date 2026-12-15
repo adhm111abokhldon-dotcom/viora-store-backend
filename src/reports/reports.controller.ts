@@ -105,6 +105,17 @@ export class ReportsController {
     return this.withRangeMetadata(data, resolvedRange);
   }
 
+  @Get('sales-by-month')
+  getSalesByMonth(
+    @Query('range') range?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.reportsService.getSalesByMonth(
+      resolveDateRange(range, from, to),
+    );
+  }
+
   @Get('ad-performance/:adId')
   async getAdPerformance(
     @Param('adId', ParseIntPipe) adId: number,

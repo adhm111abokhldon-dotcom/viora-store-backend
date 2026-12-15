@@ -12,7 +12,7 @@ Production and test use migrations with schema synchronization disabled. Local d
 
 ## Orders
 
-`orders`: `id`, unique `orderNumber`, `orderId`, customer fields, `status enum(pending|delivered|cancelled)`, `totalAmount numeric(10,2)`, `deliveryCost numeric(10,2)`, `deliveryCharged numeric(10,2)`, `isPaymentReceived`, timestamps and `deliveredAt`. `adId` is nullable and uses `ON DELETE SET NULL`.
+`orders` stores `id`, unique `orderNumber`, `orderId`, customer fields, `status enum(pending|delivered|cancelled)`, `totalAmount numeric(10,2)`, `deliveryCost numeric(10,2)`, `deliveryCharged numeric(10,2)`, `isPaymentReceived`, timestamps and `deliveredAt`. `adId` is nullable and uses `ON DELETE SET NULL`. Imported rows have a unique `legacyMongoId` and optionally a unique `legacyOrderNumber`. Both are nullable strings. `orderId` stores up to 24 characters for unnumbered imports. Address and payment allow null for unknown historical values.
 
 `order_items`: snapshots `productId`, `productName`, `quantity`, `unitCost numeric(10,2)`, `unitSalePrice numeric(10,2)`.
 

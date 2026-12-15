@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 
 import { DataSource, EntityManager } from 'typeorm';
+import { firstImages } from '../products/first-images.js';
 import { Product } from '../products/entities/product.entity.js';
 import {
   InventoryMovement,
@@ -35,7 +36,9 @@ export class InventoryService {
       order: { name: 'ASC' },
     });
 
+    const urls = await firstImages(this.dataSource, products.map(product => product.id));
     return products.map((product) => ({
+      productImageUrl: urls.get(product.id) ?? null,
       id: product.id,
       name: product.name,
       productNumber: product.productNumber,

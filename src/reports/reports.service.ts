@@ -17,9 +17,7 @@ import {
 
 interface ReportOrderRow {
   orderId: number | string;
-  deliveredAt: Date | string;
-  isPaymentReceived: boolean;
-  totalAmount: string;
+  createdAt: Date | string;
   status: OrderStatus;
   deliveryCost: string;
   deliveryCharged: string;
@@ -34,8 +32,6 @@ interface ReportOrderRow {
 
 interface ReportOrder {
   id: number;
-  isPaymentReceived: boolean;
-  totalAmountCents: number;
   date: string;
   status: OrderStatus;
   adId: number | null;
@@ -107,13 +103,14 @@ export class ReportsService {
       .getRepository(Order)
       .createQueryBuilder('order')
       .select('order.status', 'status')
-      .addSelect('COUNT(order.id)', 'count');
+      .addSelect('COUNT(order.id)', 'count')
+      .addSelect('COUNT(order.id) - COUNT(order.deliveredAt)', 'undated');
 
     this.applyRange(query, range, 'order.createdAt');
 
     const rows = await query
       .groupBy('order.status')
-      .getRawMany<{ status: OrderStatus; count: string }>();
+      .getRawMany<{ status: OrderStatus; count: string; undated: string }>();
     const counts: Record<OrderStatus, number> = {
       [OrderStatus.PENDING]: 0,
       [OrderStatus.DELIVERED]: 0,
@@ -127,6 +124,9 @@ export class ReportsService {
     return {
       pending: counts[OrderStatus.PENDING],
       delivered: counts[OrderStatus.DELIVERED],
+      deliveredWithoutDate: Number(
+        rows.find((row) => row.status === OrderStatus.DELIVERED)?.undated ?? 0,
+      ),
       cancelled: counts[OrderStatus.CANCELLED],
       total: Object.values(counts).reduce((sum, count) => sum + count, 0),
     };
@@ -142,9 +142,7 @@ export class ReportsService {
       .leftJoin('order.items', 'item')
       .leftJoin('order.ad', 'ad')
       .select('order.id', 'orderId')
-      .addSelect('order.deliveredAt', 'deliveredAt')
-      .addSelect('order.isPaymentReceived', 'isPaymentReceived')
-      .addSelect('order.totalAmount', 'totalAmount')
+      .addSelect('order.createdAt', 'createdAt')
       .addSelect('order.status', 'status')
       .addSelect('order.deliveryCost', 'deliveryCost')
       .addSelect('order.deliveryCharged', 'deliveryCharged')
@@ -156,12 +154,11 @@ export class ReportsService {
       .addSelect('item.unitSalePrice', 'unitSalePrice')
       .addSelect('item.unitCost', 'unitCost')
       .where('order.status = :status', { status: OrderStatus.DELIVERED })
-      .andWhere('order.deliveredAt IS NOT NULL')
-      .orderBy('order.deliveredAt', 'ASC')
+      .orderBy('order.createdAt', 'ASC')
       .addOrderBy('order.id', 'ASC')
       .addOrderBy('item.id', 'ASC');
 
-    this.applyRange(query, range, 'order.deliveredAt');
+    this.applyRange(query, range, 'order.createdAt');
     if (adId !== undefined) {
       query.andWhere('ad.id = :adId', { adId });
     }
@@ -204,9 +201,7 @@ export class ReportsService {
 
       return {
         id: Number(first.orderId),
-        isPaymentReceived: first.isPaymentReceived,
-        totalAmountCents: this.financeService.toCents(first.totalAmount),
-        date: formatDateInTimeZone(new Date(first.deliveredAt)),
+        date: formatDateInTimeZone(new Date(first.createdAt)),
         status: first.status,
         adId: first.adId === null ? null : Number(first.adId),
         deliveryCost,
@@ -386,15 +381,16 @@ export class ReportsService {
       netProfitAfterAdvertising: this.financeService.fromCents(
         profitBeforeAdvertisingCents - product.allocatedAdvertisingSpendCents,
       ),
-      dateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
     };
   }
 
   async getSummary(range: ResolvedDateRange) {
-    const [orderStatus, orders, windsorSpend] = await Promise.all([
+    const [orderStatus, orders, windsorSpend, collections] = await Promise.all([
       this.getOrderStatuses(range),
       this.getDeliveredOrders(range),
       this.getWindsorAdSpend(range),
+      this.getCollections(range),
     ]);
     const allocations = await this.getAdvertisingAllocations(
       orders,
@@ -420,7 +416,6 @@ export class ReportsService {
       (total, order) => total + order.profitBeforeAdvertisingCents,
       0,
     );
-    const unreceived = orders.filter((order) => !order.isPaymentReceived);
     const financials = {
       productRevenue: this.financeService.fromCents(productSalesCents),
       productCost: this.financeService.fromCents(productCostCents),
@@ -451,18 +446,17 @@ export class ReportsService {
     };
     return {
       ...orderStatus,
-      dateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
       orderStatusDateBasis: 'createdAt',
+      collectionsDateBasis: collections.dateBasis,
       advertisingSpendDateBasis: 'Windsor daily spend date',
       summary: {
         totalOrders: orderStatus.total,
         deliveredOrders: orders.length,
         pendingOrders: orderStatus.pending,
         cancelledOrders: orderStatus.cancelled,
-        unreceivedOrders: unreceived.length,
-        grossUnreceivedAmount: this.financeService.fromCents(
-          unreceived.reduce((sum, o) => sum + o.totalAmountCents, 0),
-        ),
+        unreceivedOrders: collections.unreceivedOrders,
+        grossUnreceivedAmount: collections.grossUnreceivedAmount,
         ...financials,
       },
       financials,
@@ -475,17 +469,26 @@ export class ReportsService {
       .getRepository(Order)
       .createQueryBuilder('o')
       .select('COUNT(*)', 'count')
-      .addSelect('COALESCE(SUM(o.totalAmount),0)', 'amount')
+      .addSelect(
+        'CASE WHEN COUNT(*) = 0 THEN 0 WHEN COUNT(o.totalAmount) = COUNT(*) THEN SUM(o.totalAmount) END',
+        'amount',
+      )
       .where('o.status = :status', { status: OrderStatus.DELIVERED })
       .andWhere('o.isPaymentReceived = false');
     this.applyRange(query, range, 'o.deliveredAt');
-    const row = await query.getRawOne<{ count: string; amount: string }>();
+    const row = await query.getRawOne<{
+      count: string;
+      amount: string | null;
+    }>();
     return {
       dateBasis: 'deliveredAt',
-      unreceivedOrders: Number(row?.count ?? 0),
-      grossUnreceivedAmount: this.financeService.fromCents(
-        this.financeService.toCents(row?.amount ?? 0),
-      ),
+      unreceivedOrders: row ? Number(row.count) : null,
+      grossUnreceivedAmount:
+        row?.amount == null
+          ? null
+          : this.financeService.fromCents(
+              this.financeService.toCents(row.amount),
+            ),
     };
   }
 
@@ -519,7 +522,7 @@ export class ReportsService {
         statuses.total > 0
           ? ((statuses.delivered / statuses.total) * 100).toFixed(2)
           : '0.00',
-      dateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
     };
   }
 
@@ -569,7 +572,7 @@ export class ReportsService {
       ),
       advertisingSpendCoverage:
         'Windsor daily records since sync start; lifetime totals excluded',
-      dateBasis: 'deliveredAt',
+      dateBasis: 'createdAt',
     };
   }
 
@@ -594,14 +597,26 @@ export class ReportsService {
     }));
   }
 
-  async getSalesByDay(range: ResolvedDateRange) {
+  getSalesByDay(range: ResolvedDateRange) {
+    return this.getSalesSeries(range, 'day');
+  }
+
+  getSalesByMonth(range: ResolvedDateRange) {
+    return this.getSalesSeries(range, 'month');
+  }
+
+  private async getSalesSeries(
+    range: ResolvedDateRange,
+    interval: 'day' | 'month',
+  ) {
     const [orders, windsorSpend] = await Promise.all([
       this.getDeliveredOrders(range),
       this.getWindsorAdSpend(range),
     ]);
-    const daily = new Map<
+    const periods = new Map<
       string,
       {
+        deliveredOrders: number;
         productRevenueCents: number;
         deliveryChargedCents: number;
         productCostCents: number;
@@ -610,8 +625,10 @@ export class ReportsService {
         windsorAdvertisingSpendCents: number;
       }
     >();
-    const getDay = (date: string) => {
-      const day = daily.get(date) ?? {
+    const getPeriod = (date: string) => {
+      const key = interval === 'month' ? date.slice(0, 7) : date;
+      const day = periods.get(key) ?? {
+        deliveredOrders: 0,
         productRevenueCents: 0,
         deliveryChargedCents: 0,
         productCostCents: 0,
@@ -619,12 +636,13 @@ export class ReportsService {
         profitBeforeAdvertisingCents: 0,
         windsorAdvertisingSpendCents: 0,
       };
-      daily.set(date, day);
+      periods.set(key, day);
       return day;
     };
 
     for (const order of orders) {
-      const day = getDay(order.date);
+      const day = getPeriod(order.date);
+      day.deliveredOrders++;
       day.productRevenueCents += order.productSalesCents;
       day.deliveryChargedCents += order.deliveryChargedCents;
       day.productCostCents += order.productCostCents;
@@ -633,7 +651,7 @@ export class ReportsService {
     }
 
     for (const spend of windsorSpend) {
-      const day = getDay(spend.date);
+      const day = getPeriod(spend.date);
       day.windsorAdvertisingSpendCents += this.financeService.toCents(
         spend.amount,
       );
@@ -642,12 +660,12 @@ export class ReportsService {
     if (range.fromDate && range.toDate) {
       let date = range.fromDate;
       while (date <= range.toDate) {
-        getDay(date);
+        getPeriod(date);
         date = nextCalendarDate(date);
       }
     }
 
-    return Array.from(daily.entries())
+    return Array.from(periods.entries())
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([date, day]) => {
         const totalRevenueCents =
@@ -655,6 +673,7 @@ export class ReportsService {
 
         return {
           date,
+          deliveredOrders: day.deliveredOrders,
           sales: this.financeService.fromCents(totalRevenueCents),
           customerTotal: this.financeService.fromCents(totalRevenueCents),
           productProfit: this.financeService.fromCents(
@@ -680,7 +699,7 @@ export class ReportsService {
           netProfitAfterAdvertising: this.financeService.fromCents(
             day.profitBeforeAdvertisingCents - day.windsorAdvertisingSpendCents,
           ),
-          dateBasis: 'deliveredAt',
+          dateBasis: 'createdAt',
           advertisingSpendDateBasis: 'Windsor source date dimension',
         };
       });

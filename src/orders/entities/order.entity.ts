@@ -3,6 +3,7 @@ import {
   PrimaryGeneratedColumn,
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   UpdateDateColumn,
   ManyToOne,
   OneToMany,
@@ -20,15 +21,24 @@ import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 @Index('IDX_ORDERS_ADID_STATUS', ['ad', 'status'])
 @Index('IDX_ORDERS_CREATED', ['createdAt', 'id'])
 export class Order {
+  @Column({ type: 'varchar', length: 24, nullable: true, unique: true })
+  legacyMongoId: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true, unique: true })
+  legacyOrderNumber: string | null;
+
+  @DeleteDateColumn({ type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
+
   @PrimaryGeneratedColumn()
   id: number;
 
   @Column({ type: 'varchar', unique: true, length: 50, nullable: true })
   orderNumber: string | null;
-  @Column({ type: 'varchar', length: 10 })
+  @Column({ type: 'varchar', length: 24 })
   @IsString()
   @IsNotEmpty()
-  @MaxLength(10)
+  @MaxLength(24)
   orderId: string;
 
   @Column({ length: 150 })
@@ -37,8 +47,8 @@ export class Order {
   @Column({ length: 30 })
   phone: string;
 
-  @Column({ type: 'text' })
-  address: string;
+  @Column({ type: 'text', nullable: true })
+  address: string | null;
 
   @Column({
     type: 'enum',
@@ -74,8 +84,8 @@ export class Order {
   })
   deliveryCharged: string;
 
-  @Column({ default: false })
-  isPaymentReceived: boolean;
+  @Column({ type: 'boolean', nullable: true, default: false })
+  isPaymentReceived: boolean | null;
 
   @Column({ type: 'timestamp', nullable: true })
   confirmedAt: Date | null;

@@ -419,7 +419,6 @@ export class AdsService {
       .where('o.status = :status', {
         status: OrderStatus.DELIVERED,
       })
-      .andWhere('o.deliveredAt IS NOT NULL')
       .groupBy('a.id')
       .addGroupBy('o.id')
       .addGroupBy('o.deliveryCharged')

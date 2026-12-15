@@ -1,12 +1,15 @@
+import type { OrdersResponseDto } from './dto/orders-response.dto.js';
 import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 
 import { DataSource, EntityManager } from 'typeorm';
 
 import { firstInstantOfDate, shiftDate } from '../common/date-range.js';
+import { firstImages } from '../products/first-images.js';
 import { Order } from './entities/order.entity.js';
 import { OrderItem } from './entities/order-item.entity.js';
 import { Ad } from '../ads/entities/ad.entity.js';
@@ -16,6 +19,7 @@ import { InventoryMovementType } from '../inventory/entities/inventory-movement.
 import { FinanceService } from '../finance/finance.service.js';
 
 import { CreateOrderDto } from './dto/create-order.dto.js';
+import type { CompleteLegacyOrderDto } from './dto/complete-legacy-order.dto.js';
 import { UpdateOrderDto } from './dto/update-order.dto.js';
 import { FindOrdersDto } from './dto/find-orders.dto.js';
 import { OrderStatus } from './enums/order-status.enum.js';
@@ -117,7 +121,7 @@ export class OrdersService {
     });
   }
 
-  async findAll(query: FindOrdersDto) {
+  async findAll(query: FindOrdersDto): Promise<OrdersResponseDto> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 10;
 
@@ -125,17 +129,8 @@ export class OrdersService {
 
     const queryBuilder = this.dataSource
       .getRepository(Order)
-      .createQueryBuilder('order');
-
-    queryBuilder
-      .leftJoinAndSelect('order.items', 'item')
+      .createQueryBuilder('order')
       .leftJoinAndSelect('order.ad', 'ad');
-
-    if (query.status) {
-      queryBuilder.andWhere('order.status = :status', {
-        status: query.status,
-      });
-    }
 
     if (query.search?.trim()) {
       queryBuilder.andWhere(
@@ -177,6 +172,28 @@ export class OrdersService {
       });
     }
 
+    // Clone before joining items so each order contributes exactly once.
+    const totals = queryBuilder
+      .clone()
+      .select('order.isPaymentReceived', 'received')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect(
+        'CASE WHEN COUNT(order.totalAmount) = COUNT(*) THEN SUM(order.totalAmount) END',
+        'amount',
+      )
+      .andWhere('order.status = :delivered', { delivered: OrderStatus.DELIVERED })
+      .andWhere('order.isPaymentReceived IS NOT NULL')
+      .groupBy('order.isPaymentReceived');
+
+    queryBuilder
+      .leftJoinAndSelect('order.items', 'item');
+
+    if (query.status) {
+      queryBuilder.andWhere('order.status = :status', {
+        status: query.status,
+      });
+    }
+
     if (query.isPaymentReceived !== undefined) {
       queryBuilder.andWhere('order.isPaymentReceived = :isPaymentReceived', {
         isPaymentReceived: query.isPaymentReceived,
@@ -189,10 +206,24 @@ export class OrdersService {
 
     queryBuilder.skip(skip).take(limit);
 
-    const [data, total] = await queryBuilder.getManyAndCount();
+    const [[data, total], rows] = await Promise.all([
+      queryBuilder.getManyAndCount(),
+      totals.getRawMany<{ received: boolean; count: string; amount: string | null }>(),
+    ]);
+    const collections: OrdersResponseDto['collections'] = {
+      collected: { count: 0, amount: '0.00' },
+      uncollected: { count: 0, amount: '0.00' },
+    };
+    for (const row of rows) {
+      collections[row.received ? 'collected' : 'uncollected'] = {
+        count: Number(row.count),
+        amount: row.amount,
+      };
+    }
 
     return {
-      data,
+      data: await this.withImages(data),
+      collections,
       dateBasis: 'createdAt',
       meta: {
         total,
@@ -216,11 +247,78 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    return order;
+    return (await this.withImages([order]))[0];
+  }
+
+  private async withImages(orders: Order[], manager = this.dataSource.manager) {
+    const ids = [
+      ...new Set(
+        orders
+          .flatMap((order) => order.items.map((item) => item.productId))
+          .filter(Number.isInteger),
+      ),
+    ];
+    const urls = await firstImages(manager, ids);
+    for (const order of orders) {
+      order.items.sort((a, b) => a.id - b.id);
+      for (const item of order.items) {
+        item.productImageUrl = urls.get(item.productId) ?? null;
+      }
+    }
+    return orders;
+  }
+
+  async archive(id: number, restore: boolean) {
+    return this.dataSource.transaction(async (manager) => {
+      const orders = manager.getRepository(Order);
+      const order = await orders.findOne({
+        where: { id },
+        withDeleted: true,
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!order) throw new NotFoundException('Order not found');
+      if (order.status !== OrderStatus.CANCELLED) {
+        throw new BadRequestException(
+          'Only cancelled orders can be deleted or restored',
+        );
+      }
+      if (restore && order.deletedAt) await orders.restore(id);
+      if (!restore && !order.deletedAt) await orders.softDelete(id);
+      return { id, deleted: !restore };
+    });
   }
 
   deliver(id: number) {
     return this.update(id, { status: OrderStatus.DELIVERED });
+  }
+
+  async completeLegacy(id: number, dto: CompleteLegacyOrderDto) {
+    if (
+      dto.address === undefined &&
+      dto.isPaymentReceived === undefined &&
+      dto.adId === undefined
+    ) {
+      throw new BadRequestException(
+        'Provide address, isPaymentReceived or adId',
+      );
+    }
+    return this.dataSource.transaction(async (manager) => {
+      const order = await manager
+        .getRepository(Order)
+        .findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!order) throw new NotFoundException('Order not found');
+      if (!order.legacyMongoId)
+        throw new BadRequestException('Only imported orders can be completed');
+      if (dto.adId !== undefined) await this.findAd(manager, dto.adId);
+      // Restrict the write to these columns and preserve the historical updatedAt.
+      await manager.query(
+        `UPDATE orders SET address=COALESCE($2,address),
+        "isPaymentReceived"=COALESCE($3,"isPaymentReceived"), "adId"=COALESCE($4,"adId")
+        WHERE id=$1 AND "legacyMongoId" IS NOT NULL`,
+        [id, dto.address?.trim(), dto.isPaymentReceived, dto.adId],
+      );
+      return this.reload(manager, id);
+    });
   }
 
   cancel(id: number) {
@@ -245,6 +343,17 @@ export class OrdersService {
       });
       if (!order) throw new NotFoundException('Order not found');
 
+      if (
+        order.legacyMongoId &&
+        (dto.address !== undefined ||
+          dto.adId !== undefined ||
+          (dto.isPaymentReceived !== undefined &&
+            order.isPaymentReceived === null))
+      ) {
+        throw new ForbiddenException(
+          'Use the admin legacy-details operation to complete this order',
+        );
+      }
       if (dto.status !== undefined) {
         await this.transition(manager, order, dto.status);
       } else if (order.status === OrderStatus.CANCELLED) {
@@ -255,7 +364,13 @@ export class OrdersService {
             'Delivered orders can only have isPaymentReceived updated',
           );
         }
-        await orders.update(id, { isPaymentReceived: dto.isPaymentReceived });
+        if (order.isPaymentReceived !== dto.isPaymentReceived) {
+          // Avoid TypeORM's automatic updatedAt write on a collection toggle.
+          await manager.query(
+            'UPDATE orders SET "isPaymentReceived" = $1 WHERE id = $2',
+            [dto.isPaymentReceived, id],
+          );
+        }
       } else {
         for (const field of [
           'customerName',
@@ -419,10 +534,11 @@ export class OrdersService {
     await manager.getRepository(Order).save(order);
   }
 
-  private reload(manager: EntityManager, id: number) {
-    return manager.getRepository(Order).findOneOrFail({
+  private async reload(manager: EntityManager, id: number) {
+    const order = await manager.getRepository(Order).findOneOrFail({
       where: { id },
       relations: { items: true, ad: true },
     });
+    return (await this.withImages([order], manager))[0];
   }
 }

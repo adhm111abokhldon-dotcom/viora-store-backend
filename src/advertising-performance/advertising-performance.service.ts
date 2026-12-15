@@ -64,15 +64,14 @@ export class AdvertisingPerformanceService {
   private applyDateRange(
     query: SelectQueryBuilder<Order>,
     range: ResolvedDateRange,
-    field: 'createdAt' | 'deliveredAt' = 'createdAt',
   ) {
     if (range.fromInclusive) {
-      query.andWhere(`order.${field} >= :rangeStart`, {
+      query.andWhere(`order.createdAt >= :rangeStart`, {
         rangeStart: range.fromInclusive,
       });
     }
     if (range.toExclusive) {
-      query.andWhere(`order.${field} < :rangeEnd`, {
+      query.andWhere(`order.createdAt < :rangeEnd`, {
         rangeEnd: range.toExclusive,
       });
     }
@@ -121,11 +120,10 @@ export class AdvertisingPerformanceService {
       .leftJoinAndSelect('order.items', 'item')
       .innerJoin('order.ad', 'ad', 'ad.id = :adId', { adId })
       .where('order.status = :status', { status: OrderStatus.DELIVERED })
-      .andWhere('order.deliveredAt IS NOT NULL')
-      .orderBy('order.deliveredAt', 'ASC')
+      .orderBy('order.createdAt', 'ASC')
       .addOrderBy('order.id', 'ASC')
       .addOrderBy('item.id', 'ASC');
-    this.applyDateRange(query, range, 'deliveredAt');
+    this.applyDateRange(query, range);
 
     const orders = await query.getMany();
     return orders.map((order): DeliveredOrder => {
@@ -148,7 +146,7 @@ export class AdvertisingPerformanceService {
 
       return {
         order,
-        date: formatDateInTimeZone(order.deliveredAt!),
+        date: formatDateInTimeZone(order.createdAt),
         productSalesCents: financials.productSalesCents,
         productCostCents: financials.productCostCents,
         deliveryCostCents,
@@ -356,7 +354,7 @@ export class AdvertisingPerformanceService {
 
         return {
           date,
-          dateBasis: 'deliveredAt',
+          dateBasis: 'createdAt',
           productProfit: this.financeService.fromCents(
             dayOrders.reduce((sum, o) => sum + o.productProfitCents, 0),
           ),
@@ -502,7 +500,7 @@ export class AdvertisingPerformanceService {
       todayMayBePartial: true,
       dateBasis: {
         orders: 'createdAt',
-        financials: 'deliveredAt',
+        financials: 'createdAt',
         advertisingSpend: 'Windsor daily spend date',
       },
       summary: {
@@ -603,7 +601,7 @@ export class AdvertisingPerformanceService {
 
     const matching = this.dataSource.getRepository(Ad).createQueryBuilder('ad');
     applyAdListFilters(matching, filters);
-    const [pageResult, summary] = await Promise.all([
+    const [pageResult, { summary, campaigns }] = await Promise.all([
       matching
         .clone()
         .orderBy('ad.createdAt', 'DESC')
@@ -627,9 +625,10 @@ export class AdvertisingPerformanceService {
       },
       dateBasis: {
         orders: 'createdAt',
-        financials: 'deliveredAt',
+        financials: 'createdAt',
         advertisingSpend: 'Windsor daily spend date',
       },
+      campaigns,
       summary: { adCount: total, ...summary },
     };
   }
@@ -642,6 +641,8 @@ export class AdvertisingPerformanceService {
     // multiple items and multiple spend days cannot multiply each other.
     const [sql, params] = matching
       .select('ad.id', 'id')
+      .addSelect('ad.campaignId', 'campaignId')
+      .addSelect('ad.campaignName', 'campaignName')
       .getQueryAndParameters();
     const bind = (value: Date | string) => '$' + params.push(value);
     const from = range.fromInclusive ? bind(range.fromInclusive) : null;
@@ -651,7 +652,7 @@ export class AdvertisingPerformanceService {
         from ? `AND ${field} >= ${from}` : '',
         until ? `AND ${field} < ${until}` : '',
       ].join(' ');
-    const [row] = await this.dataSource.query<Record<string, string>[]>(
+    const [row, ...groups] = await this.dataSource.query<Record<string, string>[]>(
       `
       WITH matched AS (${sql}),
       cohort AS (
@@ -660,7 +661,7 @@ export class AdvertisingPerformanceService {
           COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
           COUNT(*) FILTER (WHERE status = 'delivered') AS delivered
         FROM orders o JOIN matched m ON m.id=o."adId"
-        WHERE true ${during('o."createdAt"')}
+        WHERE o."deletedAt" IS NULL ${during('o."createdAt"')}
         GROUP BY o."adId"
       ), delivered AS (
         SELECT o.id,o."adId",o."deliveryCost",o."deliveryCharged",
@@ -668,7 +669,7 @@ export class AdvertisingPerformanceService {
           COUNT(i."productId") AS lines
         FROM orders o JOIN matched m ON m.id=o."adId"
         LEFT JOIN order_items i ON i."orderId"=o.id
-        WHERE o.status='delivered' AND o."deliveredAt" IS NOT NULL ${during('o."deliveredAt"')}
+        WHERE o."deletedAt" IS NULL AND o.status='delivered' ${during('o."createdAt"')}
         GROUP BY o.id
       ), sales AS (
         SELECT "adId",COUNT(*) AS realized,SUM(revenue) AS revenue,SUM(cost) AS cost,
@@ -682,15 +683,31 @@ export class AdvertisingPerformanceService {
           ${range.toDate ? 'AND w.date <= ' + bind(range.toDate) : ''}
         GROUP BY w."adId"
       )
-      SELECT SUM(linked) AS linked, SUM(pending) AS pending, SUM(cancelled) AS cancelled,
+      SELECT GROUPING(m."campaignId") AS overall, m."campaignId",
+        MAX(m."campaignName") AS "campaignName", COUNT(*) AS ads,
+        SUM(linked) AS linked, SUM(pending) AS pending, SUM(cancelled) AS cancelled,
         SUM(c.delivered) AS cohort, SUM(realized) AS realized, SUM(revenue) AS revenue,
         SUM(cost) AS cost,SUM(delivery) AS delivery,SUM(charged) AS charged,
         SUM(amount) AS spend, SUM(amount) FILTER (WHERE s.lines>0) AS allocated
       FROM matched m LEFT JOIN cohort c ON c."adId"=m.id
         LEFT JOIN sales s ON s."adId"=m.id LEFT JOIN spend w ON w."adId"=m.id
+      GROUP BY GROUPING SETS ((), (m."campaignId", CASE WHEN m."campaignId" IS NULL THEN m."campaignName" END))
+      ORDER BY overall DESC, spend DESC NULLS LAST, m."campaignId", "campaignName"
     `,
       params,
     );
+    return {
+      summary: this.formatSummary(row),
+      campaigns: groups.map(group => ({
+        campaignId: group.campaignId,
+        campaignName: group.campaignName,
+        adCount: Number(group.ads),
+        ...this.formatSummary(group),
+      })),
+    };
+  }
+
+  private formatSummary(row: Record<string, string>) {
     const cents = (key: string) => this.financeService.toCents(row[key] ?? 0);
     const money = (value: number) => this.financeService.fromCents(value);
     const productProfit = cents('revenue') - cents('cost') - cents('delivery');
@@ -698,6 +715,9 @@ export class AdvertisingPerformanceService {
     return {
       linkedOrders: Number(row.linked ?? 0),
       deliveredOrders: Number(row.realized ?? 0),
+      costPerDeliveredOrder: Number(row.realized) > 0
+        ? money(Math.round(cents('spend') / Number(row.realized)))
+        : null,
       cohortDeliveredOrders: Number(row.cohort ?? 0),
       cancelledOrders: Number(row.cancelled ?? 0),
       pendingOrders: Number(row.pending ?? 0),

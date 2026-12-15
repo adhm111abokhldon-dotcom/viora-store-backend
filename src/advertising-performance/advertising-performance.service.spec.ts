@@ -144,7 +144,7 @@ describe('AdvertisingPerformanceService', () => {
     );
   });
 
-  it('allocates period spend across delivered orders using deliveredAt separately from acquisition', async () => {
+  it('allocates period spend across delivered orders by creation date', async () => {
     const result = await service.getDailyPerformance(
       7,
       resolveDateRange('custom', '2025-03-10', '2025-03-11'),
@@ -216,9 +216,9 @@ describe('AdvertisingPerformanceService', () => {
     );
     expect(
       orderQuery.andWhere.mock.calls.some(([condition]) =>
-        String(condition).includes('deliveredAt >='),
+        String(condition).includes('deliveredAt'),
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(windsorSpendQuery.andWhere.mock.calls).toEqual(
       expect.arrayContaining([
         ['spend.date >= :fromDate', { fromDate: '2025-03-10' }],

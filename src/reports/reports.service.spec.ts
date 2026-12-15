@@ -20,6 +20,7 @@ class QueryBuilderMock {
   groupBy = vi.fn().mockReturnThis();
   andWhere = vi.fn().mockReturnThis();
   getRawMany = vi.fn(async () => this.rows);
+  getRawOne = vi.fn(async () => this.rows[0]);
   getMany = vi.fn(async () => this.rows);
 }
 
@@ -28,6 +29,7 @@ describe('ReportsService', () => {
   let statusQuery: QueryBuilderMock;
   let deliveredOrdersQuery: QueryBuilderMock;
   let windsorSpendQuery: QueryBuilderMock;
+  let collectionsQuery: QueryBuilderMock;
 
   beforeEach(async () => {
     statusQuery = new QueryBuilderMock([
@@ -38,9 +40,7 @@ describe('ReportsService', () => {
     deliveredOrdersQuery = new QueryBuilderMock([
       {
         orderId: '4',
-        isPaymentReceived: false,
-        totalAmount: '22.00',
-        deliveredAt: new Date('2025-03-10T12:00:00.000Z'),
+        createdAt: new Date('2025-03-10T12:00:00.000Z'),
         status: OrderStatus.DELIVERED,
         deliveryCost: '4.00',
         deliveryCharged: '2.00',
@@ -57,7 +57,8 @@ describe('ReportsService', () => {
       { adId: 7, date: '2025-03-11', amount: '20.00' },
       { adId: 99, date: '2025-03-11', amount: '5.00' },
     ]);
-    const orderQueries = [statusQuery, deliveredOrdersQuery];
+    collectionsQuery = new QueryBuilderMock([{ count: '1', amount: '22.00' }]);
+    const orderQueries = [statusQuery, deliveredOrdersQuery, collectionsQuery];
     let orderQueryIndex = 0;
     const dataSource = {
       getRepository: vi.fn(
@@ -93,7 +94,7 @@ describe('ReportsService', () => {
     service = module.get<ReportsService>(ReportsService);
   });
 
-  it('uses createdAt cohorts, deliveredAt financials and allocates period Windsor spend once', async () => {
+  it('uses createdAt for cohorts and delivered financials and allocates period Windsor spend once', async () => {
     const range = resolveDateRange('custom', '2025-03-10', '2025-03-11');
     const result = await service.getSummary(range);
 
@@ -112,7 +113,7 @@ describe('ReportsService', () => {
       unallocatedAdvertisingSpend: '5.00',
       netProfitAfterAdvertising: '-12.00',
     });
-    expect(result.dateBasis).toBe('deliveredAt');
+    expect(result.dateBasis).toBe('createdAt');
     expect(result.orderStatusDateBasis).toBe('createdAt');
     expect(result.summary.grossUnreceivedAmount).toBe('22.00');
     expect(statusQuery.andWhere.mock.calls).toEqual(
@@ -123,16 +124,20 @@ describe('ReportsService', () => {
     );
     expect(deliveredOrdersQuery.andWhere.mock.calls).toEqual(
       expect.arrayContaining([
-        [
-          'order.deliveredAt >= :rangeStart',
-          { rangeStart: range.fromInclusive },
-        ],
-        ['order.deliveredAt < :rangeEnd', { rangeEnd: range.toExclusive }],
+        ['order.createdAt >= :rangeStart', { rangeStart: range.fromInclusive }],
+        ['order.createdAt < :rangeEnd', { rangeEnd: range.toExclusive }],
       ]),
     );
   });
 
+  it('keeps an unavailable collection amount distinct from zero', async () => {
+    collectionsQuery.getRawOne.mockResolvedValue({ count: '1', amount: null });
+    const { summary } = await service.getSummary(resolveDateRange('max'));
+    expect(summary.grossUnreceivedAmount).toBeNull();
+  });
+
   it('reports all Windsor spend as unallocated when there are no eligible orders', async () => {
+    collectionsQuery.getRawOne.mockResolvedValue({ count: '0', amount: '0' });
     deliveredOrdersQuery.getRawMany.mockResolvedValue([]);
     statusQuery.getRawMany.mockResolvedValue([
       { status: OrderStatus.PENDING, count: '1' },
@@ -148,6 +153,7 @@ describe('ReportsService', () => {
       allocatedAdvertisingSpend: '0.00',
       unallocatedAdvertisingSpend: '25.00',
       deliveredOrders: 0,
+      grossUnreceivedAmount: '0.00',
     });
     expect(Number(result.summary.advertisingSpend)).toBe(
       Number(result.summary.allocatedAdvertisingSpend) +
