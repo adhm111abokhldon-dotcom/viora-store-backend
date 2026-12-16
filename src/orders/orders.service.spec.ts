@@ -27,6 +27,7 @@ describe.skipIf(!hasTestDatabase)('OrdersService (integration)', () => {
 
     service = module.get(OrdersService);
     dataSource = module.get(DataSource);
+    await dataSource.runMigrations();
 
     const productRepo = dataSource.getRepository(Product);
     const testProduct = productRepo.create({

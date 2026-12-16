@@ -1,5 +1,6 @@
 import {
   Column,
+  DeleteDateColumn,
   CreateDateColumn,
   Entity,
   OneToMany,
@@ -13,6 +14,9 @@ import type { Relation } from 'typeorm';
 export class Product {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @DeleteDateColumn({ type: 'timestamptz', nullable: true })
+  archivedAt: Date | null;
 
   // Basic information
   @Column({ length: 150 })

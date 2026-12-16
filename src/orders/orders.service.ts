@@ -135,8 +135,9 @@ export class OrdersService {
         `(
         order.customerName ILIKE :search
         OR order.phone ILIKE :search
+        OR order.address ILIKE :search
         OR order.orderNumber ILIKE :search
-         OR order.orderId ILIKE :search
+        OR order.orderId ILIKE :search
       )`,
         {
           search: `%${query.search.trim()}%`,
@@ -447,6 +448,7 @@ export class OrdersService {
       const products = await this.inventoryService.lockProducts(
         manager,
         items.map((i) => i.productId),
+        true, // Historical returns may credit archived products.
       );
       for (const item of items) {
         await this.inventoryService.changeStock(

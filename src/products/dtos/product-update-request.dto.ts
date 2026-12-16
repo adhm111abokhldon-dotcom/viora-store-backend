@@ -56,14 +56,14 @@ export class ImageChangesDto {
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => UpdateImageDto)
-  @ArrayUnique((image: UpdateImageDto) => image.id)
+  @ArrayUnique((image: UpdateImageDto) => image?.id)
   updates?: UpdateImageDto[];
 
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => NewImageDto)
-  @ArrayUnique((image: NewImageDto) => image.fileIndex)
+  @ArrayUnique((image: NewImageDto) => image?.fileIndex)
   additions?: NewImageDto[];
 }
 

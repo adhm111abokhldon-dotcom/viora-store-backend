@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { join } from 'path';
+import { applicationOptions } from './database/config.js';
 
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -25,38 +26,13 @@ import { AdvertisingPerformanceModule } from './advertising-performance/advertis
 
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
-      inject: [ConfigService],
-
-      useFactory: (configService: ConfigService) => {
-        const env = configService.get<string>('NODE_ENV');
-        // Local databases created by synchronize may have no migration history.
-        // Never rebuild populated columns or replay the initial schema on startup.
-        const runMigrations = env === 'test' || env === 'production';
-        return {
-          type: 'postgres',
-
-          host: configService.get<string>('DB_HOST'),
-          port: configService.get<number>('DB_PORT'),
-          username: configService.get<string>('DB_USERNAME'),
-          password: configService.get<string>('DB_PASSWORD'),
-          database: configService.get<string>('DB_DATABASE'),
-
-          autoLoadEntities: true,
-
-          extra: { options: '-c timezone=UTC' },
-          synchronize: false,
-          migrationsRun: runMigrations,
-          installExtensions: runMigrations,
-          migrations: [
-            join(
-              import.meta.dirname,
-              'database',
-              'migrations',
-              '!(*.spec).{js,ts}',
-            ),
-          ],
-        };
-      },
+      useFactory: () => ({
+        ...applicationOptions(process.env),
+        migrations:
+          process.env.NODE_ENV === 'test'
+            ? [join(import.meta.dirname, 'database', 'migrations', '!(*.spec).{js,ts}')]
+            : [],
+      }),
     }),
 
     ProductsModule,

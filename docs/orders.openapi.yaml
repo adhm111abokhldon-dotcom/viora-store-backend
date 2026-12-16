@@ -12,7 +12,7 @@ paths:
         - {in: query, name: isPaymentReceived, schema: {type: boolean}}
         - {in: query, name: from, schema: {type: string}}
         - {in: query, name: to, schema: {type: string}}
-        - {in: query, name: search, schema: {type: string}, description: Case-insensitive match on customer name or phone or order number or external ID}
+        - {in: query, name: search, schema: {type: string}, description: Case-insensitive match on customer name or phone or delivery address or order number or external ID}
         - {in: query, name: adId, schema: {type: integer, minimum: 1}}
       responses:
         '200':

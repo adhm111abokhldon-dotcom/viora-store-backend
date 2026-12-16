@@ -2,14 +2,13 @@
 
 All paths use the `/api` prefix. See the [API reference](api-reference.md) and [financial definitions](business-logic.md).
 
-## Catalog and invoices
+## Catalog
 
-- Replace manual product creation with a purchase containing `newProduct`. Remove calls to `POST /products`. The product starts hidden and its initial stock comes from the invoice.
+- Use the [product contract](api-reference.md#products) for direct creation, editing and confirmed archive. Refresh product and inventory queries after writes.
 - Admin catalog, search and detail use `GET /products`, `GET /products/search` and `GET /products/:slug`. They include cost, stock and full image objects for hidden and visible products.
 - Public pages must use `GET /products/storefront` and `GET /products/storefront/:slug`. These responses contain image URL strings. The adjacent store's `libapi.ts` still requests admin paths and maps image objects. Update those calls before using that client publicly. Filtering admin data in the browser exposes it to the client. Route separation does not implement access control.
 - `PATCH /products/:slug` accepts multipart `data` and optional `files`. When changing `product.slug`, use the returned slug for subsequent requests.
-- `POST /purchases` accepts multipart `data` with optional `invoice`. `PATCH /purchases/:id` accepts the complete JSON invoice with existing product IDs. The current image is preserved. There is no image replacement field in the edit contract.
-- A product filter on the purchase list returns the full invoice. Use `meta.total` for the count of matching invoices.
+- Keep historical purchase movements visible. Redirect old purchase links to Products.
 
 ## Orders
 

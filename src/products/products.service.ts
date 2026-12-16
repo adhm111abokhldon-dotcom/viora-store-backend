@@ -1,11 +1,16 @@
 import {
   Injectable,
+  ConflictException,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, ILike, Brackets } from 'typeorm';
+import {
+  InventoryMovement,
+  InventoryMovementType,
+} from '../inventory/entities/inventory-movement.entity.js';
+import { Repository, ILike, Brackets, QueryFailedError } from 'typeorm';
 
 import { Product } from './entities/product.entity.js';
 import { UpdateProductDto } from './dtos/update-product.dto.js';
@@ -19,6 +24,7 @@ export interface ProductListQuery {
   brand?: string;
   isAvailable?: boolean;
   isVisible?: boolean;
+  stockStatus?: string;
   page: number;
   limit: number;
 }
@@ -41,6 +47,21 @@ export class ProductsService {
       .addOrderBy('product.id', 'DESC');
 
     this.applyProductFilters(builder, query);
+    if (query.stockStatus !== undefined) {
+      switch (query.stockStatus) {
+        case 'low_stock':
+          builder.andWhere('product.stockQuantity BETWEEN 1 AND 10');
+          break;
+        case 'out_of_stock':
+          builder.andWhere('product.stockQuantity = 0');
+          break;
+        case 'in_stock':
+          builder.andWhere('product.stockQuantity > 10');
+          break;
+        default:
+          throw new BadRequestException('Invalid stockStatus');
+      }
+    }
     const [products, total] = await builder
       .skip((query.page - 1) * query.limit)
       .take(query.limit)
@@ -92,6 +113,7 @@ export class ProductsService {
         new Brackets((searchBuilder) => {
           searchBuilder
             .where('product.name ILIKE :search')
+            .orWhere('product.productNumber ILIKE :search')
             .orWhere('product.brand ILIKE :search')
             .orWhere('product.description ILIKE :search');
         }),
@@ -205,23 +227,95 @@ export class ProductsService {
     return this.toPublicProduct(product);
   }
 
-  async updateVisibility(id: number, isVisible: boolean) {
-    const product = await this.productRepository.findOne({
-      where: { id },
-    });
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
-    }
-
-    product.isVisible = isVisible;
-    await this.productRepository.save(product);
-
-    return product;
+  async archive(slug: string) {
+    return this.productRepository.manager.transaction(
+      'READ COMMITTED',
+      async (manager) => {
+        const repo = manager.getRepository(Product);
+        // Order creation and edits take this same row lock before reserving stock.
+        const product = await repo.findOne({
+          where: { slug },
+          withDeleted: true,
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!product) throw new NotFoundException('Product not found');
+        if (!product.archivedAt) {
+          const pending = await manager.query(
+            `SELECT 1 FROM order_items i JOIN orders o ON o.id=i."orderId"
+             WHERE i."productId"=$1 AND o.status='pending' LIMIT 1`,
+            [product.id],
+          );
+          if (pending.length)
+            throw new ConflictException(
+              'Cannot archive a product on a pending order',
+            );
+          await repo.update(product.id, {
+            archivedAt: new Date(),
+            isVisible: false,
+            isAvailable: false,
+          });
+        }
+        return { id: product.id, archived: true };
+      },
+    );
   }
 
-  async update(
+  private async generateSlug(repo: Repository<Product>, name: string) {
+    const stem =
+      name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'product';
+    const base = ['storefront', 'search', 'add-product'].includes(stem)
+      ? stem + '-product'
+      : stem;
+    // Serialize equal base names without blocking unrelated catalog writes.
+    await repo.query('SELECT pg_advisory_xact_lock(hashtext($1))', [base]);
+    const taken = await repo
+      .createQueryBuilder('p')
+      .withDeleted()
+      .select(['p.slug'])
+      .where('p.slug = :base OR p.slug LIKE :prefix', {
+        base,
+        prefix: base + '-%',
+      })
+      .getMany();
+    const used = new Set(taken.map((p) => p.slug));
+    let slug = base;
+    for (let suffix = 2; used.has(slug); suffix++) slug = base + '-' + suffix;
+    return slug;
+  }
+
+  create(
+    dto: UpdateProductDto,
+    files: Express.Multer.File[],
+    images: ImageChanges,
+  ) {
+    if (
+      !dto.name?.trim() ||
+      dto.costPrice === undefined ||
+      dto.defaultSalePrice === undefined ||
+      dto.stockQuantity === undefined
+    )
+      throw new BadRequestException(
+        'Name, costPrice, defaultSalePrice and stockQuantity are required',
+      );
+    return this.saveProduct(null, dto, files, images);
+  }
+
+  update(
     slug: string,
+    dto: UpdateProductDto,
+    files: Express.Multer.File[],
+    images: ImageChanges,
+  ) {
+    return this.saveProduct(slug, dto, files, images);
+  }
+
+  private async saveProduct(
+    slug: string | null,
     dto: UpdateProductDto,
     files: Express.Multer.File[],
     imageChanges: ImageChanges,
@@ -233,10 +327,18 @@ export class ProductsService {
       const updatedProduct = await this.productRepository.manager.transaction(
         async (manager) => {
           const productRepository = manager.getRepository(Product);
-          const product = await productRepository.findOne({
-            where: { slug },
-            lock: { mode: 'pessimistic_write' },
-          });
+          const product =
+            slug === null
+              ? productRepository.create({
+                  slug: await this.generateSlug(productRepository, dto.name!),
+                  stockQuantity: 0,
+                  isAvailable: false,
+                  isVisible: false,
+                })
+              : await productRepository.findOne({
+                  where: { slug },
+                  lock: { mode: 'pessimistic_write' },
+                });
 
           if (!product) {
             throw new NotFoundException('Product not found');
@@ -244,8 +346,11 @@ export class ProductsService {
 
           if (dto.slug !== undefined && dto.slug !== product.slug) {
             if (
-              ['storefront', 'search'].includes(dto.slug) ||
-              (await productRepository.existsBy({ slug: dto.slug }))
+              ['storefront', 'search', 'add-product'].includes(dto.slug) ||
+              (await productRepository.exists({
+                where: { slug: dto.slug },
+                withDeleted: true,
+              }))
             ) {
               throw new BadRequestException(
                 'Slug is reserved or already in use',
@@ -253,7 +358,9 @@ export class ProductsService {
             }
             product.slug = dto.slug;
           }
-          if (dto.name !== undefined) product.name = dto.name;
+          if (dto.name !== undefined) product.name = dto.name.trim();
+          if (dto.costPrice !== undefined)
+            product.costPrice = dto.costPrice.toFixed(2);
           if (dto.brand !== undefined) product.brand = dto.brand;
           if (dto.defaultSalePrice !== undefined) {
             product.defaultSalePrice = dto.defaultSalePrice.toFixed(2);
@@ -271,6 +378,7 @@ export class ProductsService {
             product.size = dto.size === null ? null : String(dto.size);
           }
           if (dto.sizeUnit !== undefined) product.sizeUnit = dto.sizeUnit;
+          const previousStock = product.stockQuantity;
           if (dto.stockQuantity !== undefined) {
             product.stockQuantity = dto.stockQuantity;
             product.isAvailable = dto.stockQuantity > 0;
@@ -278,6 +386,19 @@ export class ProductsService {
           if (dto.isVisible !== undefined) product.isVisible = dto.isVisible;
 
           const savedProduct = await productRepository.save(product);
+          if (slug === null) {
+            savedProduct.productNumber = 'PRD-' + savedProduct.id;
+            await productRepository.save(savedProduct);
+          }
+          const delta = savedProduct.stockQuantity - previousStock;
+          if (delta) {
+            await manager.getRepository(InventoryMovement).insert({
+              productId: savedProduct.id,
+              type: InventoryMovementType.MANUAL_ADJUSTMENT,
+              quantityChange: delta,
+              reason: slug === null ? 'Opening stock' : 'Product stock edit',
+            });
+          }
           const images = await this.productImagesService.updateImages(
             manager,
             savedProduct,
@@ -292,12 +413,14 @@ export class ProductsService {
       );
 
       await this.productImagesService.deleteCloudinaryImages(deletedPublicIds);
-      return {
-        ...this.toPublicProduct(updatedProduct),
-        stockQuantity: updatedProduct.stockQuantity,
-      };
+      return updatedProduct;
     } catch (error) {
       await this.productImagesService.deleteCloudinaryImages(uploadedPublicIds);
+      if (
+        error instanceof QueryFailedError &&
+        error.driverError.code === '23505'
+      )
+        throw new ConflictException('Product number or slug already in use');
       throw error;
     }
   }

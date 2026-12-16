@@ -14,6 +14,7 @@ import {
 export class UpdateProductDto {
   @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/)
   @MaxLength(150)
   name?: string;
 
@@ -31,7 +32,14 @@ export class UpdateProductDto {
   @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(99999999.99)
   defaultSalePrice?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  costPrice?: number;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsInt()

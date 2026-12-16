@@ -34,6 +34,8 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     app.setGlobalPrefix('api');
     await app.init();
     db = app.get(DataSource);
+    expect(db.options.migrationsRun).toBe(false);
+    await db.runMigrations();
     expect(db.options.synchronize).toBe(false);
     expect(db.migrations.length).toBeGreaterThanOrEqual(5);
     const config = app.get(ConfigService);
@@ -57,22 +59,20 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     vi.clearAllMocks();
   });
 
-  const invoice = (items: object[]) => ({
-    supplierName: 'Supplier',
-    purchaseDate: '2026-01-01',
-    items,
+  const newItem = (name: string, stockQuantity = 10, costPrice = 5) => ({
+    name,
+    stockQuantity,
+    costPrice,
+    defaultSalePrice: 20,
   });
-  const newItem = (name: string, quantity = 10, unitCost = 5) => ({
-    newProduct: { name, defaultSalePrice: 20 },
-    quantity,
-    unitCost,
-  });
-  async function buy(...items: object[]) {
-    const result = await api()
-      .post('/api/purchases')
-      .field('data', JSON.stringify(invoice(items)))
-      .expect(201);
-    return result.body;
+  const createProduct = (product: object) =>
+    api().post('/api/products').field('data', JSON.stringify({ product }));
+  const editProduct = (slug: string, product: object) =>
+    api()
+      .patch('/api/products/' + slug)
+      .field('data', JSON.stringify({ product }));
+  async function seedProducts(...items: object[]) {
+    for (const item of items) await createProduct(item).expect(201);
   }
   const line = (productId: number, quantity = 1, unitSalePrice = 20) => ({
     productId,
@@ -115,7 +115,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   const emptyCards = { collected: zero, uncollected: zero };
 
   it('counts delivered orders once across pages and tracks payment changes', async () => {
-    await buy(newItem('A'), newItem('B'));
+    await seedProducts(newItem('A'), newItem('B'));
     await order([line(1, 1, 10.01), line(2, 1, 5.02)], {
       deliveryCharged: 1.11,
       deliveryCost: 3,
@@ -201,7 +201,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     afterEach(() => vi.unstubAllEnvs());
 
     it('previews without writing and imports final snapshots once across Dubai midnight', async () => {
-      await buy(newItem('A'));
+      await seedProducts(newItem('A'));
       const native = await order([line(1)]);
       const before = await movements();
       const old = {
@@ -334,7 +334,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
 
     it('rejects ambiguous, missing, conflicting and mismatched rows', async () => {
-      await buy(newItem('A'), newItem('B'));
+      await seedProducts(newItem('A'), newItem('B'));
       const bad = legacy(5, 'Delivered');
       bad.total = 99;
       const other = legacy(5, 'Cancelled');
@@ -365,7 +365,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
 
     it('returns imported delivered stock once and keeps the original snapshot', async () => {
-      await buy(newItem('A'));
+      await seedProducts(newItem('A'));
       await importOrders(db, source(legacy(77, 'Delivered')), mapping, true);
       const original = (await api().get('/api/orders/1')).body;
       const cancel = (reason: string) =>
@@ -389,7 +389,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
 
     it('requires reviewed pending quantities and reserves exactly once before cancellation', async () => {
-      await buy(newItem('A'));
+      await seedProducts(newItem('A'));
       const pending = legacy(77, 'Pending');
       const data = source(pending);
       const reserve = (quantity: number) =>
@@ -438,7 +438,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('removes a $20 line permanently and returns one unit', async () => {
-    await buy(newItem('A'), newItem('B'));
+    await seedProducts(newItem('A'), newItem('B'));
     const created = await order([line(2), line(1)]);
     expect(created).toMatchObject({
       id: 1,
@@ -470,7 +470,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('only checks extra reservations and retains costs on pending lines', async () => {
-    await buy(newItem('A', 2), newItem('B', 1));
+    await seedProducts(newItem('A', 2), newItem('B', 1));
     await order([line(1, 2), line(2)]);
     expect(await stock()).toEqual([0, 0]);
     await api()
@@ -488,10 +488,8 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       .send({ items: [line(2, 2)] })
       .expect(400);
     expect(await stock()).toEqual([1, 1]);
-    await buy(
-      { productId: 1, quantity: 1, unitCost: 7 },
-      { productId: 2, quantity: 1, unitCost: 9 },
-    );
+    await editProduct('a', { costPrice: 7, stockQuantity: 2 }).expect(200);
+    await editProduct('b', { costPrice: 9, stockQuantity: 2 }).expect(200);
     await api()
       .patch('/api/orders/1')
       .send({ items: [line(1, 2), line(2)], deliveryCharged: 1.12 })
@@ -509,7 +507,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('returns the first persisted image on both paginated and single orders', async () => {
-    await buy(newItem('A'), newItem('B'));
+    await seedProducts(newItem('A'), newItem('B'));
     await order([line(1), line(2)]);
     await db.query(`INSERT INTO product_images ("productId","publicId",url,type,"sortOrder") VALUES
       (2,'main','later','main',3),(2,'a','first','detail',0),(2,'b','tie','detail',0)`);
@@ -559,7 +557,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('archives only cancelled orders and restores without moving stock', async () => {
-    await buy(newItem('A', 2));
+    await seedProducts(newItem('A', 2));
     await db.query(
       `INSERT INTO ads ("externalAdId","adName") VALUES ('test','Test')`,
     );
@@ -608,7 +606,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('collects and undoes collection without changing any other order field, dates, profit or inventory', async () => {
-    await buy(newItem('A'));
+    await seedProducts(newItem('A'));
     await order([line(1)], { deliveryCharged: 2 });
     await order([line(1, 2)]);
     await order([line(1)]);
@@ -642,7 +640,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('serializes competing cancellation routes and reverses stock exactly once', async () => {
-    await buy(newItem('A', 2));
+    await seedProducts(newItem('A', 2));
     await order([line(1, 2)]);
     await Promise.all([
       api().patch('/api/orders/1/cancel').expect(200),
@@ -658,7 +656,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('serializes delivery and cancellation with one stock release', async () => {
-    await buy(newItem('A'));
+    await seedProducts(newItem('A'));
     await order([line(1)]);
     const results = await Promise.all([
       api().patch('/api/orders/1/deliver'),
@@ -672,7 +670,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('rejects mixed fields and null, sets deliveredAt once and separates delivered contact edits from payment', async () => {
-    await buy(newItem('A'));
+    await seedProducts(newItem('A'));
     await order([line(1)]);
     for (const body of [
       { customerName: null },
@@ -750,97 +748,183 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     expect(await movements()).toHaveLength(2);
   });
 
-  it('edits an invoice with consumed stock by net quantity, rolling back invalid edits/deletes', async () => {
-    await buy(newItem('A'), newItem('B'));
-    await order([line(2, 8)]);
-    const edit = (a: number, b: number) =>
-      api()
-        .patch('/api/purchases/1')
-        .send({
-          ...invoice([
-            { productId: 1, quantity: a, unitCost: 5 },
-            { productId: 2, quantity: b, unitCost: 5 },
-          ]),
-          supplierName: 'Updated',
-          notes: 'new',
-          deliveryCost: 0.55,
-        });
-    await edit(10, 10).expect(200);
-    expect(await stock()).toEqual([10, 2]);
-    expect(await movements()).toHaveLength(3);
-    await edit(11, 9).expect(200);
-    await edit(12, 7).expect(400);
-    await api().delete('/api/purchases/1').expect(400);
-    const fresh = (await api().get('/api/purchases/1').expect(200)).body;
-    expect(fresh).toMatchObject({
-      supplierName: 'Updated',
-      notes: 'new',
-      productsCost: '100.00',
-      totalCost: '100.55',
-    });
-    expect(
-      fresh.items
-        .map((item: { quantity: number }) => item.quantity)
-        .sort((a: number, b: number) => a - b),
-    ).toEqual([9, 11]);
-    expect(await stock()).toEqual([11, 1]);
-    expect((await movements()).slice(3)).toEqual([
-      { productId: 1, referenceId: 1, type: 'purchase', quantityChange: 1 },
-      { productId: 2, referenceId: 1, type: 'purchase', quantityChange: -1 },
-    ]);
-  });
-
-  it('selects the latest purchase date then id and never rewrites snapshots', async () => {
-    await buy(newItem('A'));
-    await order([line(1)]);
-    const data = (unitCost: number, purchaseDate: string) => ({
-      ...invoice([{ productId: 1, quantity: 2, unitCost }]),
-      purchaseDate,
-    });
-    const cost = async () =>
-      (await api().get('/api/products/a').expect(200)).body.costPrice;
-    await api()
-      .post('/api/purchases')
-      .field('data', JSON.stringify(data(2, '2025-12-31')))
-      .expect(201);
-    expect(await cost()).toBe('5.00');
-    await buy({ productId: 1, quantity: 2, unitCost: 8 });
-    await api()
-      .patch('/api/purchases/2')
-      .send(data(3, '2025-12-30'))
-      .expect(200);
-    expect(await cost()).toBe('8.00');
-    await api().delete('/api/purchases/3').expect(200);
-    expect(await cost()).toBe('5.00');
-    await api()
-      .patch('/api/purchases/2')
-      .send(data(6, '2026-01-03'))
-      .expect(200);
-    expect(await cost()).toBe('6.00');
-    expect((await api().get('/api/orders/1')).body.items[0].unitCost).toBe(
-      '5.00',
-    );
-  });
-
-  it('filters invoices without truncating lines or pagination totals', async () => {
-    await buy(newItem('Serum'), newItem('Oil'));
-    await buy(
-      { productId: 1, quantity: 1, unitCost: 5 },
-      { productId: 2, quantity: 1, unitCost: 5 },
-    );
-    await buy(newItem('Mask'));
-    for (const filter of ['productId=1', 'search=Serum']) {
-      const { body } = await api()
-        .get('/api/purchases?limit=1&page=2&' + filter)
-        .expect(200);
-      expect(body.meta).toMatchObject({ total: 2, totalPages: 2 });
-      expect(body.data).toHaveLength(1);
-      expect(body.data[0].items).toHaveLength(2);
+  it('validates prices and stock and generates unique identities even for simultaneous namesakes', async () => {
+    for (const product of [
+      {},
+      { name: ' ' },
+      { costPrice: 1.123 },
+      { costPrice: -1 },
+      { defaultSalePrice: 10.001 },
+      { stockQuantity: -1 },
+      { stockQuantity: 0.5 },
+      { slug: 'mine' },
+    ]) {
+      await createProduct(
+        Object.keys(product).length ? { ...newItem('A'), ...product } : {},
+      ).expect(400);
     }
+    const pair = await Promise.all(
+      [1, 2].map(() =>
+        createProduct({ ...newItem('A', 0), isVisible: true }).expect(201),
+      ),
+    );
+    expect(new Set(pair.map((r) => r.body.slug))).toEqual(
+      new Set(['a', 'a-2']),
+    );
+    for (const { body } of pair)
+      expect(body).toMatchObject({
+        productNumber: 'PRD-' + body.id,
+        isVisible: true,
+        isAvailable: false,
+      });
+    await editProduct('a', { costPrice: null }).expect(400);
+    expect(await movements()).toEqual([]);
+    for (const url of ['/api/purchases', '/api/purchases/1'])
+      await api().get(url).expect(404);
+    await api().post('/api/purchases').expect(404);
+    await api().delete('/api/purchases/1').expect(404);
+  });
+
+  it('archives after delivery, retaining images, snapshots and readable stock returns', async () => {
+    images.uploadImage.mockResolvedValueOnce({
+      public_id: 'img',
+      secure_url: 'https://example.test/img',
+    });
+    await api()
+      .post('/api/products')
+      .field(
+        'data',
+        JSON.stringify({
+          product: { ...newItem('A'), isVisible: true },
+          images: { additions: [{ fileIndex: 0, type: 'main', sortOrder: 0 }] },
+        }),
+      )
+      .attach('files', Buffer.from('sample'), 'a.jpg')
+      .expect(201);
+    await order([line(1, 2)]);
+    await api().delete('/api/products/a').expect(409);
+    await api().patch('/api/orders/1/deliver').expect(200);
+    await editProduct('a', { costPrice: 9.75 }).expect(200);
+    await db.query(
+      `INSERT INTO inventory_movements ("productId",type,"quantityChange","referenceId") VALUES(1,'purchase',1,88)`,
+    );
+    const previous = await movements();
+    for (let i = 0; i < 2; i++)
+      await api()
+        .delete('/api/products/a')
+        .expect(200, { id: 1, archived: true });
+    expect(await movements()).toEqual(previous);
+    expect((await api().get('/api/products')).body.meta.total).toBe(0);
+    for (const url of [
+      '/api/products/storefront',
+      '/api/products/search?name=A',
+      '/api/inventory',
+    ])
+      await api().get(url).expect(200, []);
+    for (const url of ['/api/products/a', '/api/products/storefront/a'])
+      await api().get(url).expect(404);
+    await editProduct('a', { stockQuantity: 50 }).expect(404);
+    expect((await api().get('/api/orders/1')).body.items[0]).toMatchObject({
+      productId: 1,
+      unitCost: '5.00',
+      productImageUrl: 'https://example.test/img',
+    });
+    for (let i = 0; i < 2; i++)
+      await api().patch('/api/orders/1/cancel').expect(200);
+    expect(await stock()).toEqual([10]);
+    expect(
+      (await api().get('/api/inventory/movements?productId=1')).body.data,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'purchase',
+          product: expect.objectContaining({ name: 'A', isAvailable: false }),
+        }),
+      ]),
+    );
+    await api().get('/api/inventory').expect(200, []);
+    await api()
+      .post('/api/orders')
+      .send({
+        customerName: 'T',
+        orderId: 'EXT',
+        phone: '123',
+        address: 'A',
+        items: [line(1)],
+      })
+      .expect(404);
+    expect(images.deleteImage).not.toHaveBeenCalled();
+    expect((await createProduct(newItem('A')).expect(201)).body.slug).toBe(
+      'a-2',
+    );
+  });
+
+  it('values all active units at current cost independently of catalog filters', async () => {
+    const summary = async () =>
+      (await api().get('/api/inventory/summary').expect(200)).body;
+    expect((await summary()).stockValue).toBe('0.00');
+    await seedProducts(
+      newItem('A', 11, 1.23),
+      newItem('B', 10, 0.09),
+      newItem('C', 0, 100),
+    );
+    const list = async (filter: string) =>
+      (
+        await api()
+          .get('/api/products?limit=1&' + filter)
+          .expect(200)
+      ).body;
+    expect((await list('stockStatus=in_stock')).data[0].name).toBe('A');
+    expect(
+      (await list('stockStatus=low_stock&search=PRD-2')).data[0].name,
+    ).toBe('B');
+    expect((await list('stockStatus=out_of_stock')).data[0].name).toBe('C');
+    await api().get('/api/products?stockStatus=invalid').expect(400);
+    expect(await summary()).toEqual({
+      products: 3,
+      units: 21,
+      lowStock: 1,
+      outOfStock: 1,
+      stockValue: '14.43',
+    });
+    await order([line(1)]);
+    await editProduct('a', { costPrice: 2.75 }).expect(200);
+    await api().delete('/api/products/b').expect(200);
+    expect(await summary()).toEqual({
+      products: 2,
+      units: 10,
+      lowStock: 1,
+      outOfStock: 1,
+      stockValue: '27.50',
+    });
+  });
+
+  it('serializes reservation against archive', async () => {
+    await seedProducts(newItem('A'));
+    const [reserved, archived] = await Promise.all([
+      api()
+        .post('/api/orders')
+        .send({
+          customerName: 'T',
+          orderId: 'EXT',
+          phone: '123',
+          address: 'A',
+          items: [line(1)],
+        }),
+      api().delete('/api/products/a'),
+    ]);
+    expect([
+      [201, 409],
+      [404, 200],
+    ]).toContainEqual([reserved.status, archived.status]);
+    expect(await stock()).toEqual([reserved.status === 201 ? 9 : 10]);
+    expect((await api().get('/api/orders')).body.meta.total).toBe(
+      reserved.status === 201 ? 1 : 0,
+    );
   });
 
   it('sets absolute stock independently of visibility and purchase history', async () => {
-    await buy(newItem('A'));
+    await seedProducts(newItem('A'));
     const before = await movements();
     const setStock = (stockQuantity: unknown) =>
       api()
@@ -863,18 +947,21 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         costPrice: '5.00',
       });
     }
-    expect(await movements()).toEqual(before);
-    expect(await db.query('SELECT id FROM purchases')).toEqual([{ id: 1 }]);
+    expect((await movements()).slice(before.length)).toMatchObject([
+      { type: 'manual_adjustment', quantityChange: -10 },
+      { type: 'manual_adjustment', quantityChange: 7 },
+    ]);
+    expect(await db.query('SELECT id FROM purchases')).toEqual([]);
     await order([line(1)]);
     expect(await stock()).toEqual([6]);
   });
 
-  it('separates admin and storefront, applies slug changes and forbids manual creation', async () => {
+  it('separates admin and storefront, applies slug changes and rejects missing multipart data', async () => {
     await api()
       .post('/api/products')
       .send({ name: 'A', stockQuantity: 42 })
-      .expect(404);
-    await buy(newItem('A'));
+      .expect(400);
+    await seedProducts(newItem('A'));
     await api().get('/api/products/storefront/a').expect(404);
     expect((await api().get('/api/products/a')).body.stockQuantity).toBe(10);
     await api()
@@ -892,33 +979,8 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     await api().get('/api/products/a').expect(404);
   });
 
-  it('only deletes invoice media after a successful commit', async () => {
-    images.uploadImage.mockResolvedValueOnce({
-      public_id: 'img',
-      secure_url: 'https://example.test/img',
-    });
-    await api()
-      .post('/api/purchases')
-      .field('data', JSON.stringify(invoice([newItem('A')])))
-      .attach('invoice', Buffer.from('sample'), 'i.jpg')
-      .expect(201);
-    await order([line(1)]);
-    await api().delete('/api/purchases/1').expect(400);
-    expect(images.deleteImage).not.toHaveBeenCalled();
-    await api().patch('/api/orders/1/cancel').expect(200);
-    let rowsAtCleanup: unknown;
-    images.deleteImage.mockImplementationOnce(async () => {
-      rowsAtCleanup = await db.query('SELECT id FROM purchases');
-    });
-    await api().delete('/api/purchases/1').expect(200);
-    expect(rowsAtCleanup).toEqual([]);
-    expect(images.deleteImage).toHaveBeenCalledWith('img');
-    expect(await stock()).toEqual([0]);
-    expect((await api().get('/api/products/a')).body.costPrice).toBe('5.00');
-  });
-
   it('reports the permanent deletion after delivery, excluding pending and cancelled orders', async () => {
-    await buy(newItem('A'), newItem('B'));
+    await seedProducts(newItem('A'), newItem('B'));
     await order([line(1), line(2)]);
     await api()
       .patch('/api/orders/1')
@@ -955,7 +1017,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('matches daily and monthly sales to delivered creation dates across Dubai midnight', async () => {
-    await buy(newItem('A'));
+    await seedProducts(newItem('A'));
     for (const price of [10, 20, 30, 40, 50]) {
       await order([line(1, 1, price)], { deliveryCost: 2, deliveryCharged: 1 });
     }
@@ -1024,7 +1086,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('uses Dubai half-open days, delivered profit, creation cohorts and independent payment status', async () => {
-    await buy(newItem('A', 10, 3.25));
+    await seedProducts(newItem('A', 10, 3.25));
     await order([line(1, 2, 10.15)], {
       deliveryCost: 4.01,
       deliveryCharged: 1.11,
@@ -1113,7 +1175,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     );
     await db.query(`INSERT INTO windsor_ad_daily_spend ("adId",date,amount) VALUES
       (1,'2026-01-01',5),(1,'2026-01-02',5.01),(2,'2026-01-02',4),(3,'2025-12-01',12)`);
-    await buy(newItem('A', 10, 5), newItem('B', 10, 3));
+    await seedProducts(newItem('A', 10, 5), newItem('B', 10, 3));
     await order([line(1, 2, 10), line(2, 1, 40)], {
       deliveryCost: 4.01,
       deliveryCharged: 2,
@@ -1380,7 +1442,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
   });
 
   it('allows just one reservation of the last unit and rolls back the losing order', async () => {
-    await buy(newItem('A', 1));
+    await seedProducts(newItem('A', 1));
     const create = () =>
       api()
         .post('/api/orders')
@@ -1400,34 +1462,8 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     expect(await stock()).toEqual([0]);
   });
 
-  it('reconciles opposite input orders across concurrent purchases and filtered invoice edits', async () => {
-    await buy(newItem('A'), newItem('B'));
-    const item = (productId: number, quantity: number) => ({
-      productId,
-      quantity,
-      unitCost: 7,
-    });
-    await Promise.all([
-      buy(item(1, 1), item(2, 2)),
-      buy(item(2, 3), item(1, 4)),
-    ]);
-    expect(await stock()).toEqual([15, 15]);
-    await api()
-      .patch('/api/purchases/1')
-      .send(invoice([item(2, 10)]))
-      .expect(200);
-    expect(await stock()).toEqual([5, 15]);
-    expect((await api().get('/api/products/a')).body.costPrice).toBe('7.00');
-    expect((await movements()).at(-1)).toMatchObject({
-      type: 'purchase',
-      quantityChange: -10,
-      productId: 1,
-      referenceId: 1,
-    });
-  });
-
   it('distinguishes a confirmed arithmetic mismatch from ambiguous line evidence without repairing it', async () => {
-    await buy(newItem('A'), newItem('B'));
+    await seedProducts(newItem('A'), newItem('B'));
     await order([line(1), line(2)]);
     const audit = readFileSync(
       new URL('../docs/audit-order-totals.sql', import.meta.url),

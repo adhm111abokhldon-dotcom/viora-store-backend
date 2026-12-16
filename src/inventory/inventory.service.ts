@@ -24,6 +24,39 @@ interface ChangeStockParams {
 export class InventoryService {
   constructor(private readonly dataSource: DataSource) {}
 
+  async getSummary() {
+    // Aggregate active products once, independently of page, filters and image count.
+    const row = await this.dataSource
+      .getRepository(Product)
+      .createQueryBuilder('p')
+      .select('COUNT(*)', 'products')
+      .addSelect('COALESCE(SUM(p.stockQuantity), 0)', 'units')
+      .addSelect(
+        'COUNT(*) FILTER (WHERE p.stockQuantity BETWEEN 1 AND 10)',
+        'low',
+      )
+      .addSelect('COUNT(*) FILTER (WHERE p.stockQuantity = 0)', 'out')
+      .addSelect(
+        'COALESCE(SUM(p.costPrice * p.stockQuantity), 0.00)',
+        'stockValue',
+      )
+      .getRawOne<{
+        products: string;
+        units: string;
+        low: string;
+        out: string;
+        stockValue: string;
+      }>();
+    if (!row) throw new Error('Missing inventory summary');
+    return {
+      products: Number(row.products),
+      units: Number(row.units),
+      lowStock: Number(row.low),
+      outOfStock: Number(row.out),
+      stockValue: row.stockValue,
+    };
+  }
+
   async getStock() {
     const products = await this.dataSource.getRepository(Product).find({
       select: {
@@ -36,7 +69,10 @@ export class InventoryService {
       order: { name: 'ASC' },
     });
 
-    const urls = await firstImages(this.dataSource, products.map(product => product.id));
+    const urls = await firstImages(
+      this.dataSource,
+      products.map((product) => product.id),
+    );
     return products.map((product) => ({
       productImageUrl: urls.get(product.id) ?? null,
       id: product.id,
@@ -61,6 +97,7 @@ export class InventoryService {
     const where = productId ? { productId } : {};
     const [data, total] = await repository.findAndCount({
       where,
+      withDeleted: true,
       relations: { product: true },
       order: { createdAt: 'DESC', id: 'DESC' },
       skip: (safePage - 1) * safeLimit,
@@ -95,16 +132,21 @@ export class InventoryService {
 
   // Acquire the complete set before changing any product, including unchanged
   // lines whose current cost is needed for a new snapshot.
-  async lockProducts(manager: EntityManager, ids: Iterable<number>) {
+  async lockProducts(
+    manager: EntityManager,
+    ids: Iterable<number>,
+    includeArchived = false,
+  ) {
     const unique = Array.from(new Set(ids));
     if (!unique.length) return new Map<number, Product>();
-    const rows = await manager
+    const query = manager
       .getRepository(Product)
       .createQueryBuilder('product')
       .where('product.id IN (:...ids)', { ids: unique })
       .orderBy('product.id', 'ASC')
-      .setLock('pessimistic_write')
-      .getMany();
+      .setLock('pessimistic_write');
+    if (includeArchived) query.withDeleted();
+    const rows = await query.getMany();
     const products = new Map(rows.map((product) => [product.id, product]));
     for (const id of unique) {
       if (!products.has(id))
@@ -142,7 +184,7 @@ export class InventoryService {
     }
 
     product.stockQuantity = newStock;
-    product.isAvailable = newStock > 0;
+    product.isAvailable = !product.archivedAt && newStock > 0;
 
     await productRepository.save(product);
 

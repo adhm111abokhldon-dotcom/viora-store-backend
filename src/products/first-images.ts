@@ -9,6 +9,7 @@ export async function firstImages(
     ? await source
         .getRepository(ProductImage)
         .createQueryBuilder('image')
+        .withDeleted()
         .innerJoin('image.product', 'product')
         .distinctOn(['image.productId'])
         .select(['image.productId', 'image.url', 'image.id'])

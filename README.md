@@ -25,9 +25,11 @@
 
 Viora Store uses NestJS, TypeORM and PostgreSQL. See the [API reference](docs/api-reference.md), [business rules](docs/business-logic.md), [database schema](docs/database-schema.md) and [frontend handoff](docs/frontend-handoff.md).
 
-Schema synchronization is disabled. Only `NODE_ENV=production` and `NODE_ENV=test` run migrations on startup. For a fresh local database or a local database with complete TypeORM migration history, verify the connection settings and use `npm run migration:run` before starting Nest. If tables exist but the migrations table is empty, follow the [local orders schema guide](docs/local-orders-schema.md) before starting the API.
+Application startup never runs migrations, installs extensions or synchronizes schemas. See [Render and Neon](docs/render.md) for configuration and administrative migrations.
 
 ## Project setup
+
+Before starting against an existing database, check the [product archive migration](docs/product-archive-migration.md). It includes the targeted SQL for a local database without migration history.
 
 ```bash
 $ npm install
@@ -48,7 +50,7 @@ $ npm run start:prod
 
 ## Run tests
 
-Both Vitest commands use UTC timestamps. Database suites require an explicit disposable local PostgreSQL database. Tests ignore the application `.env`, run migrations on startup and mock external services. The API suite truncates application tables between cases. Run the suites sequentially.
+Both Vitest commands use UTC timestamps. Database suites require an explicit disposable local PostgreSQL database. Tests ignore the application `.env`, explicitly run migrations in disposable database fixtures and mock external services. The API suite truncates application tables between cases. Run the suites sequentially.
 
 Set these variables in a test-only shell with the appropriate local credentials and a new database named `viora_test_<suffix>`. Without the opt-in, database suites are skipped.
 

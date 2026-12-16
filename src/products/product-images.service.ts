@@ -57,6 +57,10 @@ export class ProductImagesService {
       }
     }
 
+    if (files.length !== additions.length)
+      throw new BadRequestException(
+        'Each uploaded file needs one image addition',
+      );
     // Validate uploaded file indexes
     for (const item of additions) {
       if (
@@ -148,7 +152,7 @@ export class ProductImagesService {
 
     return imageRepository.find({
       where: { productId: product.id },
-      order: { sortOrder: 'ASC' },
+      order: { sortOrder: 'ASC', id: 'ASC' },
     });
   }
   async deleteCloudinaryImages(publicIds: string[]) {

@@ -1,6 +1,6 @@
 # Database Schema
 
-Production and test use migrations with schema synchronization disabled. Local development retains the existing schema synchronization setting. The application uses UTC for timestamp storage. Verify the historical time convention before interpreting older timestamp columns. No historical timestamps are converted.
+Production and test use migrations with schema synchronization disabled. Development runs no automatic schema changes. The application uses UTC for timestamp storage. Verify the historical time convention before interpreting older timestamp columns. No historical timestamps are converted.
 
 ## Products
 
@@ -16,7 +16,9 @@ Production and test use migrations with schema synchronization disabled. Local d
 
 `order_items`: snapshots `productId`, `productName`, `quantity`, `unitCost numeric(10,2)`, `unitSalePrice numeric(10,2)`.
 
-## Purchases
+The nullable timestamptz column `products.archivedAt` marks archived records. See [migration instructions](product-archive-migration.md).
+
+## Retained purchase history
 
 `purchases`: supplier, date, notes, `productsCost`, `deliveryCost`, `totalCost numeric(10,2)`, invoice URLs/public ID, reference number, unique purchase number, timestamps.
 

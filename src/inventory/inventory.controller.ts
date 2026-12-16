@@ -19,6 +19,11 @@ export class InventoryController {
     return this.inventoryService.getStock();
   }
 
+  @Get('summary')
+  summary() {
+    return this.inventoryService.getSummary();
+  }
+
   @Get('movements')
   movements(
     @Query('productId') productId?: string,

@@ -10,13 +10,9 @@ The transaction explicitly saves and removes lines, rereads them to calculate `t
 
 Pending orders can be delivered or cancelled. Delivered orders can be cancelled. Delivery sets `deliveredAt` once without another deduction. Cancellation restores each item quantity once, including imported deliveries, without refunding payment. It retains the original financial and delivery snapshots. Repeating cancellation succeeds without a second movement. Delivered details allow customer name, phone, address, external reference and ad attribution changes without changing stock or financial snapshots. Payment changes are separate. Payment status never changes profit or inventory.
 
-## Purchases and product cost
+## Product cost and stock
 
-New products start hidden with zero stock. The invoice creates the positive `purchase` movement. Existing product IDs must be unique within an invoice. Editing applies the replacement quantity minus the old quantity for each affected product. An unchanged quantity creates no movement even after a sale. Deletion subtracts all invoice quantities. A negative result rejects the transaction.
-
-After insertion, replacement or deletion of lines, the current cost for each affected product is the unit cost from the remaining invoice with the greatest `purchaseDate`, then the greatest numeric purchase `id`. Purchase delivery fees stay separate. Without a remaining invoice, the non-null column keeps its last known value. There is no documented replacement cost in this case. Historical order snapshots stay unchanged.
-
-Invoice upload precedes creation. A failed creation removes the upload. Deletion removes the image only after commit and logs cleanup failures with the public ID. The JSON edit contract preserves the existing image.
+Create and edit products directly. Available quantity is absolute. Opening stock and later nonzero changes produce manual adjustment movements. Current unit cost applies to new order lines. Archived products stay out of sale, search and alerts even if a delivered cancellation credits them. A pending line blocks archive. Existing invoice history remains stored with no cost or stock recalculation.
 
 ## Financial fields
 

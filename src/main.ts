@@ -14,17 +14,16 @@ async function bootstrap() {
       transform: true,
     }),
   );
+  
   app.setGlobalPrefix('api');
   const configuredOrigins =
-    process.env.CORS_ORIGINS ??
-    process.env.FRONTEND_URL ??
-    'http://localhost:3000';
+    process.env.CORS_ORIGINS || 'http://localhost:3000';
   app.enableCors({
     origin: configuredOrigins
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
   });
-  await app.listen(4000);
+  await app.listen(process.env.PORT || 4000, '0.0.0.0');
 }
 void bootstrap();

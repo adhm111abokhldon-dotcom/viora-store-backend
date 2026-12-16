@@ -6,14 +6,37 @@ Invalid input and unexpected DTO fields return 400. Use JSON unless multipart fi
 
 ## Products
 
-- `GET /products` - admin product list. Query: `search`, `name`, `brand`, `isAvailable=true|false`, `isVisible=true|false`, `page` (default 1), `limit` (default 20, max 100). Returns `{ data, meta }` with cost, stock and full image objects.
-- `GET /products/search?name=` - admin search. Empty names return `[]`.
-- `GET /products/storefront` - visible public products. Returns safe product fields and string image URLs.
-- `GET /products/storefront/:slug` - one visible public product.
-- `GET /products/:slug` - admin lookup by slug; includes cost and stock.
-- `PATCH /products/:slug` - multipart update. Form field `data` contains `{ product, images }`; `files` contains up to 10 images.
+All paths below include the API prefix. Product reads cover active products only.
 
-Manual `POST /products` is removed. Create products through `POST /purchases`. The product patch supports catalog data, storefront visibility and images. An optional `product.slug` uses lowercase letters, digits and single separating hyphens, up to 180 characters. Duplicate or reserved values (`storefront`, `search`) return 400. Optional `product.stockQuantity` sets absolute available units (integer 0 to 2147483647), including for imported products. The response includes stockQuantity and isAvailable. Positive stock enables order selection independently of storefront visibility. Omitting quantity preserves stock. This update creates no invoice or movement and leaves costs and historical orders unchanged.
+- `GET /api/products` returns `{data,meta}` with admin fields. Filters are `search` (alias `name`), `brand`, `isAvailable`, `isVisible`, `stockStatus`, `page` (1) and `limit` (20, maximum 100). Search matches name, product number, brand or description. Use `in_stock` for more than 10 units, `low_stock` for 1–10 or `out_of_stock` for zero.
+- `GET /api/inventory/summary` returns e.g. `{"products":6,"units":20,"lowStock":2,"outOfStock":3,"stockValue":"125.50"}`. The decimal string `stockValue` sums current unit cost times available quantity across all non-archived products, including hidden products. Search, stock filters and pagination do not affect this summary. Empty inventory returns `"0.00"`.
+- `GET /api/products/search?name=serum` returns an array of admin products. An empty query returns an empty array. `GET /api/products/:slug` returns one admin product.
+- `GET /api/products/storefront` and `GET /api/products/storefront/:slug` only show visible products. Images are URL strings. Internal stock, cost and visibility are omitted.
+
+### Create and update
+
+`POST /api/products` returns 201. `PATCH /api/products/:slug` returns 200. Both use multipart/form-data with one `data` field containing a JSON string and optional repeated `files` entries. Example creation with one image
+
+```json
+{"product":{"name":"Rose Serum","costPrice":4.75,"defaultSalePrice":12.5,"stockQuantity":8,"isVisible":false},"images":{"additions":[{"fileIndex":0,"type":"main","sortOrder":0}]}}
+```
+
+- Creation requires nonblank `name` (up to 150 characters), `costPrice` and `defaultSalePrice` (JSON numbers from 0 through 99999999.99 with up to two decimal places), and `stockQuantity` (integer from 0 through 2147483647). The server assigns `PRD-<id>` and a unique slug, reserving archived slugs too. Do not send productNumber, slug, archivedAt or isAvailable on create.
+- Optional fields include `isVisible` (boolean, initially false) and nullable `brand` (100 characters), `shortDescription`, `description`, `benefits`, `ingredients`, `howToUse`, `size` (nonnegative number with up to two decimals) and `sizeUnit` (10 characters). Visibility is independent of availability. Positive active stock enables ordering.
+- On PATCH, send a `product` object and omit unchanged fields. For example `{"product":{"costPrice":5.25,"stockQuantity":6}}` sets the absolute available quantity. Only changes in stock create signed `manual_adjustment` movements, including positive opening stock. Retained order lines keep their recorded costs. A PATCH may set a unique lowercase alphanumeric slug with single hyphen separators, up to 180 characters. The slugs `search`, `storefront` and `add-product` are reserved.
+- Images are optional. Each new file needs one `images.additions` entry with its unique zero-based `fileIndex`, `type` (main, detail or feedback) and optional nonnegative integer `sortOrder` (default 0). Maximum 10 JPEG, PNG or WebP uploads per request, 5 MiB each. To edit existing images, use `images.updates` with image ID and optional type and sortOrder, or `images.deleteIds` for removal. Example gallery patch with no uploads is `{"product":{},"images":{"updates":[{"id":31,"sortOrder":0,"type":"main"}],"deleteIds":[32]}}`.
+
+Both writes return the admin product directly. Example selected response fields
+
+```json
+{"id":17,"productNumber":"PRD-17","slug":"rose-serum","name":"Rose Serum","costPrice":"4.75","defaultSalePrice":"12.50","stockQuantity":8,"isAvailable":true,"isVisible":false,"images":[{"id":31,"productId":17,"url":"https://example.org/rose.webp","publicId":"rose","type":"main","sortOrder":0}]}
+```
+
+### Archive
+
+`DELETE /api/products/:slug` takes no body. Success and retries return 200 with `{"id":17,"archived":true}`. A pending order blocks archival with 409. The server checks for pending lines under the same product lock used for reservations. Archived products retain identity, stock, images, movements and historical order links. A delivered cancellation can return stock once without making an archived product active or available.
+
+Invalid fields return 400, missing or inactive resources return 404 and unique-key races can return 409. Nest error `message` can be text or an array. Refresh catalog, product details and inventory after successful writes. The Purchases API is retired. Historical invoice data and purchase movements are preserved.
 
 ## Orders
 
@@ -30,32 +53,9 @@ Order reads return items in ascending ID order with `productImageUrl: string | n
 
 Use numeric `id` in paths. The unique `orderNumber` is generated as `ORD-<id>`. The separate `orderId` is a required external reference (1-10 characters on creation, up to 24 on edit). New orders start pending and reserve stock. Item edits replace the collection and reconcile only differences. A status-only patch accepts `delivered` or `cancelled`. Combining status with edits returns 400. Dedicated actions accept an empty body. A repeated cancellation succeeds without releasing more stock. Delivered details accept customerName, phone, address, orderId and adId (null unlinks the ad). Send isPaymentReceived alone for collection or undo. Use the dedicated cancellation route. Imported orders follow the same rules and retain their original import keys and dates. Required fields reject null.
 
-## Purchases
-
-- `GET /purchases` - query `page`, `limit`, `search`, `from`, `to`, `supplier`, `productId`.
-- `POST /purchases` - multipart. Form `data` JSON and optional `invoice` image. Items require `productId` or `newProduct`.
-- `GET /purchases/:id`
-- `PATCH /purchases/:id` - JSON, existing product IDs only.
-- `DELETE /purchases/:id`
-
-The multipart `data` field contains serialized JSON. The optional `invoice` is JPEG, PNG or WebP up to 5 MiB. The example creates one product.
-
-```json
-{
-  "supplierName": "Supplier",
-  "purchaseDate": "2026-01-01",
-  "deliveryCost": 4.25,
-  "items": [
-    { "newProduct": { "name": "Serum", "defaultSalePrice": 20 }, "quantity": 10, "unitCost": 5 }
-  ]
-}
-```
-
-For a full JSON edit, send the same fields with items such as `{ "productId": 1, "quantity": 9, "unitCost": 5 }`. Preserve optional notes and delivery cost in the payload. The invoice image stays unchanged. Negative stock rejects the entire edit or deletion. Product searches and filters return all lines for matching invoices.
-
 ## Inventory
 
-- `GET /inventory` - stock snapshot for every product, including `stockStatus=out_of_stock|low_stock|in_stock`.
+- `GET /inventory` - stock snapshot for every active product, including `stockStatus=out_of_stock|low_stock|in_stock`.
 - `GET /inventory/movements` - query `productId`, `page`, `limit`. Returns `{ data, meta }`.
 - `POST /inventory/adjust` - JSON `{ productId, quantityChange, reason? }`. `quantityChange` must be a non-zero integer and negative adjustments cannot make stock negative.
 
