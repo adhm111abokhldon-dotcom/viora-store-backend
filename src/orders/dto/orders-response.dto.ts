@@ -4,6 +4,8 @@ export interface CollectionTotalDto {
   count: number;
   /** PostgreSQL SUM of numeric(10,2) in USD, null if any amount is unknown. */
   amount: string | null;
+  /** Actual courier cost in USD for the same orders, independent of gross amount. */
+  deliveryCostTotal: string | null;
 }
 
 export interface OrdersResponseDto {

@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 
-export const REPORTING_TIME_ZONE = 'Asia/Beirut';
+export const REPORTING_TIME_ZONE = 'Asia/Dubai';
 
 export type DateRangePreset =
   | 'today'

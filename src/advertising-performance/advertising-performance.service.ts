@@ -173,6 +173,7 @@ export class AdvertisingPerformanceService {
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.items', 'item')
       .innerJoin('order.ad', 'ad', 'ad.id = :adId', { adId })
+      .where('order.status <> :cancelled', { cancelled: OrderStatus.CANCELLED })
       .orderBy('order.createdAt', 'DESC')
       .addOrderBy('order.id', 'DESC')
       .skip((page - 1) * limit)
@@ -656,7 +657,7 @@ export class AdvertisingPerformanceService {
       `
       WITH matched AS (${sql}),
       cohort AS (
-        SELECT o."adId", COUNT(*) AS linked,
+        SELECT o."adId", COUNT(*) FILTER (WHERE status <> 'cancelled') AS linked,
           COUNT(*) FILTER (WHERE status = 'pending') AS pending,
           COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
           COUNT(*) FILTER (WHERE status = 'delivered') AS delivered

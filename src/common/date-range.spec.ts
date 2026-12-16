@@ -13,7 +13,7 @@ describe('shared date ranges', () => {
     ['month-to-date', '2026-12-01', '2026-12-07'],
     ['this-month', '2026-12-01', '2026-12-07'],
     ['last-month', '2026-11-01', '2026-11-30'],
-  ])('resolves %s in Beirut time', (preset, fromDate, toDate) => {
+  ])('resolves %s in Dubai time', (preset, fromDate, toDate) => {
     const range = resolveDateRange(preset, undefined, undefined, now);
 
     expect(range.fromDate).toBe(fromDate);
@@ -24,6 +24,23 @@ describe('shared date ranges', () => {
     ).toBe(toDate);
   });
 
+  it.each(['2026-01-31', '2026-07-31'])(
+    'starts a new Dubai month at 20:00 UTC on %s',
+    (date) => {
+      const midnight = new Date(date + 'T20:00:00.000Z');
+      const before = new Date(midnight.getTime() - 1);
+      const month = resolveDateRange(
+        'this-month',
+        undefined,
+        undefined,
+        midnight,
+      );
+      expect(formatDateInTimeZone(before)).toBe(date);
+      expect(month.fromInclusive).toEqual(midnight);
+      expect(month.fromDate).toBe(month.toDate);
+    },
+  );
+
   it('uses inclusive custom dates with an exclusive next-day boundary', () => {
     const range = resolveDateRange('custom', '2026-03-29', '2026-03-29', now);
 
@@ -32,7 +49,7 @@ describe('shared date ranges', () => {
       formatDateInTimeZone(new Date(range.toExclusive!.getTime() - 1)),
     ).toBe('2026-03-29');
     expect(range.toExclusive!.getTime() - range.fromInclusive!.getTime()).toBe(
-      23 * 60 * 60 * 1000,
+      24 * 60 * 60 * 1000,
     );
   });
 

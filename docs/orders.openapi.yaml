@@ -1,0 +1,59 @@
+openapi: 3.0.3
+info: {title: Viora Orders, version: 1.0.0}
+paths:
+  /api/orders:
+    get:
+      summary: List orders and delivered collection totals
+      description: Both totals include visible non-archived delivered orders with known payment flags, including imports. Only search, adId and createdAt boundaries affect totals. Date-only bounds include the entire Asia/Dubai day.
+      parameters:
+        - {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 10}}
+        - {in: query, name: status, schema: {type: string, enum: [pending, delivered, cancelled]}}
+        - {in: query, name: isPaymentReceived, schema: {type: boolean}}
+        - {in: query, name: from, schema: {type: string}}
+        - {in: query, name: to, schema: {type: string}}
+        - {in: query, name: search, schema: {type: string}, description: Case-insensitive match on customer name or phone or order number or external ID}
+        - {in: query, name: adId, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Filtered page and collection totals across pages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, dateBasis, meta, collections]
+                properties:
+                  data: {type: array, items: {type: object, additionalProperties: true}}
+                  dateBasis: {type: string, enum: [createdAt]}
+                  meta:
+                    type: object
+                    required: [page, limit, total, totalPages]
+                    properties:
+                      page: {type: integer}
+                      limit: {type: integer}
+                      total: {type: integer}
+                      totalPages: {type: integer}
+                  collections:
+                    type: object
+                    required: [collected, uncollected]
+                    properties:
+                      collected: {$ref: '#/components/schemas/CollectionTotal'}
+                      uncollected: {$ref: '#/components/schemas/CollectionTotal'}
+components:
+  schemas:
+    CollectionTotal:
+      type: object
+      required: [count, amount, deliveryCostTotal]
+      properties:
+        count: {type: integer, minimum: 0}
+        amount:
+          type: string
+          nullable: true
+          pattern: '^-?[0-9]+\.[0-9]{2}$'
+          example: '1250.00'
+          description: Gross USD totalAmount including customer delivery once. Empty groups return 0.00. Unknown amounts make the group amount null.
+        deliveryCostTotal:
+          type: string
+          nullable: true
+          example: '40.00'
+          description: Sum of actual deliveryCost in USD for this group. Empty groups return 0.00. Unknown costs return null. The dashboard subtracts this only when displaying the two collection cards.

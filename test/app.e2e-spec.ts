@@ -105,6 +105,66 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
 
   it('GET /api', () => api().get('/api').expect(200).expect('Hello World!'));
 
+  const cards = async (query = '') =>
+    (
+      await api()
+        .get('/api/orders' + query)
+        .expect(200)
+    ).body.collections;
+  const zero = { count: 0, amount: '0.00', deliveryCostTotal: '0.00' };
+  const emptyCards = { collected: zero, uncollected: zero };
+
+  it('counts delivered orders once across pages and tracks payment changes', async () => {
+    await buy(newItem('A'), newItem('B'));
+    await order([line(1, 1, 10.01), line(2, 1, 5.02)], {
+      deliveryCharged: 1.11,
+      deliveryCost: 3,
+    });
+    await order([line(1, 1, 2.07)], { orderId: 'second' });
+    await order([line(1)], { orderId: 'third' });
+    await order([line(1)], { orderId: 'fourth' });
+    await api().patch('/api/orders/4/cancel').expect(200);
+    expect(await cards()).toEqual(emptyCards);
+    for (const id of [1, 2, 3]) {
+      await api()
+        .patch('/api/orders/' + id + '/deliver')
+        .expect(200);
+    }
+    const collect = (id: number, isPaymentReceived: boolean) =>
+      api()
+        .patch('/api/orders/' + id)
+        .send({ isPaymentReceived })
+        .expect(200);
+    await collect(1, true);
+    await collect(2, true);
+    const expected = {
+      collected: { count: 2, amount: '18.21', deliveryCostTotal: '7.00' },
+      uncollected: { count: 1, amount: '20.00', deliveryCostTotal: '4.00' },
+    };
+    const page = await api()
+      .get('/api/orders?status=delivered&isPaymentReceived=true&page=2&limit=1')
+      .expect(200);
+    expect(page.body).toMatchObject({
+      data: [{ id: 1 }],
+      dateBasis: 'createdAt',
+      meta: { total: 2, page: 2, limit: 1, totalPages: 2 },
+      collections: expected,
+    });
+    expect(await cards('?status=pending&isPaymentReceived=false')).toEqual(
+      expected,
+    );
+    await collect(1, false);
+    expect(await cards()).toEqual({
+      collected: { count: 1, amount: '2.07', deliveryCostTotal: '4.00' },
+      uncollected: { count: 2, amount: '36.14', deliveryCostTotal: '7.00' },
+    });
+    await db.query('UPDATE orders SET "deletedAt"=now() WHERE id=1');
+    expect(await cards()).toEqual({
+      collected: { count: 1, amount: '2.07', deliveryCostTotal: '4.00' },
+      uncollected: expected.uncollected,
+    });
+  });
+
   describe('legacy order import', () => {
     const productId = new ObjectId();
     const mapping = {
@@ -119,7 +179,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       status,
       customer: 'Original',
       phone: '001234',
-      createdAt: new Date('2024-01-31T21:59:59.987Z'),
+      createdAt: new Date('2024-01-31T19:59:59.987Z'),
       updatedAt: new Date('2024-02-02T12:00:00.123Z'),
       deliveryCost: 3.25,
       deliveryCharged: 1.5,
@@ -140,13 +200,13 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
     afterEach(() => vi.unstubAllEnvs());
 
-    it('previews without writing and imports final snapshots once across Beirut midnight', async () => {
+    it('previews without writing and imports final snapshots once across Dubai midnight', async () => {
       await buy(newItem('A'));
       const native = await order([line(1)]);
       const before = await movements();
       const old = {
         ...legacy(42, 'Delivered'),
-        deliveredAt: new Date('2024-01-31T22:00:00.012Z'),
+        deliveredAt: new Date('2024-01-31T20:00:00.012Z'),
         campaign: { key: 'ignored' },
       };
       const undated = legacy(43, 'Delivered');
@@ -161,7 +221,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         eligible: 3,
         byStatus: { Delivered: 2, Cancelled: 1, Pending: 1 },
         deliveredMissingDeliveredAt: [String(undated._id)],
-        byCreationMonthBeirut: { '2024-01': { Delivered: 2 } },
+        byCreationMonthDubai: { '2024-01': { Delivered: 2 } },
       });
       expect(await db.query('SELECT id FROM orders')).toEqual([{ id: 1 }]);
       expect((await importOrders(db, batch, mapping, true)).imported).toBe(3);
@@ -202,10 +262,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       expect(
         (await api().get('/api/reports' + day1)).body.deliveredWithoutDate,
       ).toBe(1);
-      await api()
-        .patch('/api/orders/2')
-        .send({ isPaymentReceived: false })
-        .expect(403);
+
       expect(
         (await api().get('/api/reports' + day2)).body.summary.productRevenue,
       ).toBe('0.00');
@@ -221,37 +278,55 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         (await api().get('/api/reports/collections')).body
           .grossUnreceivedAmount;
       expect(await gross()).toBe('0.00');
+      expect(await cards()).toEqual(emptyCards);
       await db.query(
         `INSERT INTO ads ("externalAdId","adName") VALUES ('current','Current')`,
       );
-      vi.stubEnv('LEGACY_ADMIN_TOKEN', 'test-secret');
       const patch = (id: number, body: object) =>
         api()
-          .patch('/api/orders/' + id + '/legacy-details')
-          .set('x-legacy-admin-token', 'test-secret')
+          .patch('/api/orders/' + id)
           .send(body);
       await api()
         .patch('/api/orders/2/legacy-details')
-        .send({ address: 'test' })
-        .expect(403);
-      await patch(1, { address: 'test' }).expect(400);
+        .send({ adId: 1 })
+        .expect(404);
       await patch(2, { status: 'pending' }).expect(400);
       await patch(2, { address: 'discard', adId: 99 }).expect(404);
       await patch(2, {
-        address: 'Beirut',
+        orderId: 'REF-2026-12345',
         adId: 1,
-        isPaymentReceived: false,
+        address: 'Beirut',
+        customerName: 'Updated',
+        phone: '555',
       }).expect(200);
+      expect(await cards()).toEqual(emptyCards);
+      await patch(2, { isPaymentReceived: false }).expect(200);
       expect(await gross()).toBe('22.00');
+      const importedCards = {
+        collected: zero,
+        uncollected: { count: 1, amount: '22.00', deliveryCostTotal: '3.25' },
+      };
+      expect(await cards(day1 + '&search=leg-42&adId=1')).toEqual(
+        importedCards,
+      );
+      expect(await cards(day2)).toEqual(emptyCards);
+      expect(await cards('?adId=2')).toEqual(emptyCards);
+      expect(await cards('?search=Jane')).toEqual(emptyCards);
       await api().delete('/api/orders/4').expect(200);
       expect((await importOrders(db, batch, mapping, true)).imported).toBe(0);
       await api().get('/api/orders/4').expect(404);
       expect((await api().get('/api/orders/2')).body).toEqual({
         ...imported,
-        address: 'Beirut',
+        orderId: 'REF-2026-12345',
         ad: expect.objectContaining({ id: 1 }),
+        address: 'Beirut',
+        customerName: 'Updated',
+        phone: '555',
         isPaymentReceived: false,
       });
+      await patch(2, { adId: null }).expect(200);
+      expect(await cards('?adId=1')).toEqual(emptyCards);
+      expect(await cards()).toEqual(importedCards);
       await patch(2, { isPaymentReceived: true }).expect(200);
       expect(await gross()).toBe('0.00');
       expect(await movements()).toEqual(before);
@@ -289,6 +364,30 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       expect(await stock()).toEqual([10, 10]);
     });
 
+    it('returns imported delivered stock once and keeps the original snapshot', async () => {
+      await buy(newItem('A'));
+      await importOrders(db, source(legacy(77, 'Delivered')), mapping, true);
+      const original = (await api().get('/api/orders/1')).body;
+      const cancel = (reason: string) =>
+        api().patch('/api/orders/1/cancel').send({ reason }).expect(200);
+      const [first, second] = await Promise.all([
+        cancel('Returned'),
+        cancel('Returned'),
+      ]);
+      expect(first.body).toMatchObject({
+        status: 'cancelled',
+        cancellationReason: 'Returned',
+        cancelledAt: expect.any(String),
+        items: original.items,
+        totalAmount: original.totalAmount,
+        legacyMongoId: original.legacyMongoId,
+      });
+      expect(second.body).toEqual(first.body);
+      expect((await cancel('Retry')).body).toEqual(first.body);
+      expect(await stock()).toEqual([12]);
+      expect(await movements()).toHaveLength(2);
+    });
+
     it('requires reviewed pending quantities and reserves exactly once before cancellation', async () => {
       await buy(newItem('A'));
       const pending = legacy(77, 'Pending');
@@ -311,6 +410,21 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       expect((await reserve(1)).imported).toBe(0);
       expect((await reserve(2)).imported).toBe(1);
       expect((await reserve(2)).imported).toBe(0);
+      const original = (await api().get('/api/orders/1')).body;
+      await api()
+        .patch('/api/orders/1')
+        .send({ orderId: 'x'.repeat(25) })
+        .expect(400);
+      const updated = await api()
+        .patch('/api/orders/1')
+        .send({ orderId: 'changed', address: 'Tripoli', phone: '555' })
+        .expect(200);
+      expect(updated.body).toEqual({
+        ...original,
+        orderId: 'changed',
+        address: 'Tripoli',
+        phone: '555',
+      });
       expect(await stock()).toEqual([8]);
       await api().patch('/api/orders/1/cancel').expect(200);
       await api().patch('/api/orders/1/cancel').expect(200);
@@ -543,22 +657,21 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     ]);
   });
 
-  it('accepts only one of two competing deliveries or cancellations', async () => {
+  it('serializes delivery and cancellation with one stock release', async () => {
     await buy(newItem('A'));
     await order([line(1)]);
     const results = await Promise.all([
       api().patch('/api/orders/1/deliver'),
       api().patch('/api/orders/1/cancel'),
     ]);
-    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([
-      200, 400,
-    ]);
-    const { status } = (await api().get('/api/orders/1')).body;
-    expect(await stock()).toEqual([status === 'delivered' ? 9 : 10]);
-    expect(await movements()).toHaveLength(status === 'delivered' ? 2 : 3);
+    expect([200, 400]).toContain(results[0].status);
+    expect(results[1].status).toBe(200);
+    expect((await api().get('/api/orders/1')).body.status).toBe('cancelled');
+    expect(await stock()).toEqual([10]);
+    expect(await movements()).toHaveLength(3);
   });
 
-  it('rejects mixed fields and null, sets deliveredAt once and only permits payment edits', async () => {
+  it('rejects mixed fields and null, sets deliveredAt once and separates delivered contact edits from payment', async () => {
     await buy(newItem('A'));
     await order([line(1)]);
     for (const body of [
@@ -583,8 +696,46 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       .patch('/api/orders/1')
       .send({ status: 'delivered' })
       .expect(400);
-    await api().patch('/api/orders/1').send({ orderId: 'edited' }).expect(400);
-    await api().patch('/api/orders/1/cancel').expect(400);
+    const before = await movements();
+    for (const forbidden of [
+      { orderId: '' },
+      { items: [line(1, 2)] },
+      { quantity: 2 },
+      { unitSalePrice: 1 },
+      { unitCost: 1 },
+      { deliveryCost: 2 },
+      { deliveryCharged: 2 },
+      { adId: 0 },
+      { status: 'cancelled' },
+      { isPaymentReceived: true },
+      { totalAmount: 0 },
+    ]) {
+      await api()
+        .patch('/api/orders/1')
+        .send({ customerName: 'Rejected', ...forbidden })
+        .expect(400);
+    }
+    await api()
+      .patch('/api/orders/1')
+      .send({ status: 'cancelled' })
+      .expect(400);
+    const contact = {
+      orderId: 'edited',
+      customerName: 'Sam',
+      phone: '555',
+      address: 'Tripoli',
+    };
+    const changed = await api()
+      .patch('/api/orders/1')
+      .send(contact)
+      .expect(200);
+    expect(changed.body).toEqual({ ...body, ...contact });
+    expect(await movements()).toEqual(before);
+    expect(await stock()).toEqual([9]);
+    await api()
+      .patch('/api/orders/1/cancel')
+      .send({ reason: '  ' })
+      .expect(400);
     await api()
       .patch('/api/orders/1')
       .send({ isPaymentReceived: true })
@@ -593,7 +744,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
       status: 'delivered',
       deliveredAt: body.deliveredAt,
       isPaymentReceived: true,
-      orderId: 'EXT-1',
+      orderId: 'edited',
     });
     expect(await stock()).toEqual([9]);
     expect(await movements()).toHaveLength(2);
@@ -688,6 +839,36 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     }
   });
 
+  it('sets absolute stock independently of visibility and purchase history', async () => {
+    await buy(newItem('A'));
+    const before = await movements();
+    const setStock = (stockQuantity: unknown) =>
+      api()
+        .patch('/api/products/a')
+        .field('data', JSON.stringify({ product: { stockQuantity } }));
+    for (const invalid of [-1, 1.5, null, '3', true, 2147483648]) {
+      await setStock(invalid).expect(400);
+    }
+    expect(await stock()).toEqual([10]);
+    for (const quantity of [0, 7, 7]) {
+      const { body } = await setStock(quantity).expect(200);
+      expect(body).toMatchObject({
+        stockQuantity: quantity,
+        isAvailable: quantity > 0,
+      });
+      expect((await api().get('/api/products/a')).body).toMatchObject({
+        stockQuantity: quantity,
+        isAvailable: quantity > 0,
+        isVisible: false,
+        costPrice: '5.00',
+      });
+    }
+    expect(await movements()).toEqual(before);
+    expect(await db.query('SELECT id FROM purchases')).toEqual([{ id: 1 }]);
+    await order([line(1)]);
+    expect(await stock()).toEqual([6]);
+  });
+
   it('separates admin and storefront, applies slug changes and forbids manual creation', async () => {
     await api()
       .post('/api/products')
@@ -773,7 +954,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
   });
 
-  it('matches daily and monthly sales to delivered creation dates across Beirut midnight', async () => {
+  it('matches daily and monthly sales to delivered creation dates across Dubai midnight', async () => {
     await buy(newItem('A'));
     for (const price of [10, 20, 30, 40, 50]) {
       await order([line(1, 1, price)], { deliveryCost: 2, deliveryCharged: 1 });
@@ -784,9 +965,9 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
         .expect(200);
     await api().patch('/api/orders/4/cancel').expect(200);
     await db.query(`UPDATE orders SET "createdAt"=CASE
-      WHEN id=1 THEN timestamp '2024-01-31 21:59:59.999'
-      WHEN id=3 THEN timestamp '2024-02-01 22:00:00'
-      ELSE timestamp '2024-01-31 22:00:00' END,
+      WHEN id=1 THEN timestamp '2024-01-31 19:59:59.999'
+      WHEN id=3 THEN timestamp '2024-02-01 20:00:00'
+      ELSE timestamp '2024-01-31 20:00:00' END,
       "deliveredAt"=CASE WHEN id=1 THEN timestamp '2024-03-15 09:00' END`);
     const dates = () =>
       db.query('SELECT id,"createdAt","deliveredAt" FROM orders ORDER BY id');
@@ -842,16 +1023,16 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     expect(await dates()).toEqual(original);
   });
 
-  it('uses Beirut half-open days, delivered profit, creation cohorts and independent payment status', async () => {
+  it('uses Dubai half-open days, delivered profit, creation cohorts and independent payment status', async () => {
     await buy(newItem('A', 10, 3.25));
     await order([line(1, 2, 10.15)], {
       deliveryCost: 4.01,
       deliveryCharged: 1.11,
     });
     await api().patch('/api/orders/1/deliver').expect(200);
-    // Beirut's 23-hour spring transition, delivery at the very first instant.
+    // Creation just before Dubai midnight and delivery at midnight.
     await db.query(
-      `UPDATE orders SET "createdAt"='2026-03-28 21:59:59.999999', "deliveredAt"='2026-03-28 22:00:00' WHERE id=1`,
+      `UPDATE orders SET "createdAt"='2026-03-28 19:59:59.999999', "deliveredAt"='2026-03-28 20:00:00' WHERE id=1`,
     );
     const day = '?from=2026-03-29&to=2026-03-29';
     const before = '?from=2026-03-28&to=2026-03-28';
@@ -919,7 +1100,7 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     expect(await stock()).toEqual([8]);
     expect(await movements()).toHaveLength(2);
     await db.query(
-      `UPDATE orders SET "deliveredAt"='2026-03-29 21:00:00' WHERE id=1`,
+      `UPDATE orders SET "deliveredAt"='2026-03-29 20:00:00' WHERE id=1`,
     );
     expect(
       (await api().get('/api/reports' + day)).body.summary.deliveredOrders,
@@ -1052,6 +1233,65 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     ).body;
     expect(emptyPage.data).toHaveLength(0);
     expect(emptyPage.summary).toEqual(result.summary);
+    await api()
+      .patch('/api/orders/1')
+      .send({ isPaymentReceived: true })
+      .expect(200);
+    const original = (await api().get('/api/orders/1')).body;
+    const cancelled = (
+      await api()
+        .patch('/api/orders/1/cancel')
+        .send({ reason: ' Returned ' })
+        .expect(200)
+    ).body;
+    expect(cancelled).toMatchObject({
+      cancellationReason: 'Returned',
+      deliveredAt: original.deliveredAt,
+      isPaymentReceived: true,
+      items: original.items,
+      totalAmount: original.totalAmount,
+    });
+    await api().patch('/api/orders/2/cancel').expect(200);
+    expect(await cards(period)).toEqual(emptyCards);
+    expect(
+      (await api().get('/api/orders' + period + '&status=cancelled')).body.meta
+        .total,
+    ).toBe(2);
+    expect(
+      (await api().get('/api/reports' + period)).body.summary,
+    ).toMatchObject({
+      deliveredOrders: 0,
+      cancelledOrders: 2,
+      productRevenue: '0.00',
+      grossUnreceivedAmount: '0.00',
+    });
+    const after = (
+      await api().get('/api/advertising-performance' + period + '&search=Serum')
+    ).body;
+    expect(after.summary).toMatchObject({
+      linkedOrders: 1,
+      cancelledOrders: 2,
+      deliveredOrders: 0,
+      productRevenue: '0.00',
+      profitBeforeAdvertising: '0.00',
+      advertisingSpend: '14.01',
+      netProfitAfterAdvertising: '-14.01',
+    });
+    const detail = (await api().get('/api/advertising-performance/1' + period))
+      .body;
+    expect(
+      detail.linkedOrders.every(
+        (o: { status: string }) => o.status !== 'cancelled',
+      ),
+    ).toBe(true);
+    expect(
+      (await api().get('/api/ads?search=Serum')).body.summary,
+    ).toMatchObject({
+      deliveredOrdersCount: 0,
+      ordersProfit: '0.00',
+      totalSpend: '14.01',
+    });
+    expect(await stock()).toEqual([10, 9]);
   });
 
   const adSpend = (spend: number, date = '2026-02-01') => ({

@@ -38,7 +38,7 @@ export class UpdateOrderDto {
   @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @IsNotEmpty()
-  @MaxLength(10)
+  @MaxLength(24)
   orderId?: string;
 
   @ValidateIf((_, value) => value !== undefined)
@@ -62,10 +62,10 @@ export class UpdateOrderDto {
   @Min(0)
   deliveryCharged?: number;
 
-  @ValidateIf((_, value) => value !== undefined)
+  @ValidateIf((_, value) => value != null)
   @IsInt()
   @IsPositive()
-  adId?: number;
+  adId?: number | null;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsArray()

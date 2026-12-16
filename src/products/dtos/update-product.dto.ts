@@ -1,5 +1,7 @@
 import {
   IsBoolean,
+  IsInt,
+  Max,
   ValidateIf,
   Matches,
   IsNumber,
@@ -30,6 +32,12 @@ export class UpdateProductDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   defaultSalePrice?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(2147483647)
+  stockQuantity?: number;
 
   @IsOptional()
   @IsString()

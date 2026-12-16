@@ -2,8 +2,6 @@ import {
   BadRequestException,
   Controller,
   Delete,
-  ForbiddenException,
-  Headers,
   Get,
   Post,
   Body,
@@ -14,8 +12,6 @@ import {
 } from '@nestjs/common';
 
 import { OrdersService } from './orders.service.js';
-import { timingSafeEqual } from 'node:crypto';
-import { CompleteLegacyOrderDto } from './dto/complete-legacy-order.dto.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { UpdateOrderDto } from './dto/update-order.dto.js';
 import { FindOrdersDto } from './dto/find-orders.dto.js';
@@ -65,24 +61,6 @@ export class OrdersController {
     return this.ordersService.update(id, updateOrderDto);
   }
 
-  @Patch(':id/legacy-details')
-  completeLegacy(
-    @Param('id', ParseIntPipe) id: number,
-    @Headers('x-legacy-admin-token') token: string | undefined,
-    @Body() dto: CompleteLegacyOrderDto,
-  ) {
-    const secret = Buffer.from(process.env.LEGACY_ADMIN_TOKEN ?? '');
-    const supplied = Buffer.from(token ?? '');
-    if (
-      !secret.length ||
-      supplied.length !== secret.length ||
-      !timingSafeEqual(secret, supplied)
-    ) {
-      throw new ForbiddenException('Legacy admin access required');
-    }
-    return this.ordersService.completeLegacy(id, dto);
-  }
-
   private ensureNoEdits(body?: Record<string, unknown>) {
     if (body && Object.keys(body).length)
       throw new BadRequestException(
@@ -104,7 +82,24 @@ export class OrdersController {
     @Param('id', ParseIntPipe) id: number,
     @Body() body?: Record<string, unknown>,
   ) {
-    this.ensureNoEdits(body);
-    return this.ordersService.cancel(id);
+    if (
+      body !== undefined &&
+      (!body ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).some((key) => key !== 'reason'))
+    ) {
+      throw new BadRequestException('Only a cancellation reason is allowed');
+    }
+    const reason = body?.reason;
+    if (
+      reason !== undefined &&
+      (typeof reason !== 'string' || !reason.trim())
+    ) {
+      throw new BadRequestException(
+        'Cancellation reason must be a non-empty string',
+      );
+    }
+    return this.ordersService.cancel(id, reason?.trim());
   }
 }

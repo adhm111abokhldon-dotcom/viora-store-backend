@@ -97,6 +97,12 @@ export class Order {
   @Column({ type: 'timestamp', nullable: true })
   deliveredAt: Date | null;
 
+  @Column({ type: 'timestamptz', nullable: true })
+  cancelledAt: Date | null;
+
+  @Column({ type: 'text', nullable: true })
+  cancellationReason: string | null;
+
   @ManyToOne(() => Ad, (ad) => ad.orders, {
     nullable: true,
     onDelete: 'SET NULL',

@@ -271,6 +271,10 @@ export class ProductsService {
             product.size = dto.size === null ? null : String(dto.size);
           }
           if (dto.sizeUnit !== undefined) product.sizeUnit = dto.sizeUnit;
+          if (dto.stockQuantity !== undefined) {
+            product.stockQuantity = dto.stockQuantity;
+            product.isAvailable = dto.stockQuantity > 0;
+          }
           if (dto.isVisible !== undefined) product.isVisible = dto.isVisible;
 
           const savedProduct = await productRepository.save(product);
@@ -288,7 +292,10 @@ export class ProductsService {
       );
 
       await this.productImagesService.deleteCloudinaryImages(deletedPublicIds);
-      return this.toPublicProduct(updatedProduct);
+      return {
+        ...this.toPublicProduct(updatedProduct),
+        stockQuantity: updatedProduct.stockQuantity,
+      };
     } catch (error) {
       await this.productImagesService.deleteCloudinaryImages(uploadedPublicIds);
       throw error;

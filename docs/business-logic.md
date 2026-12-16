@@ -8,7 +8,7 @@ An edit locks the parent row before reading lines. The service locks all old and
 
 The transaction explicitly saves and removes lines, rereads them to calculate `totalAmount`, and saves the parent without a cascading collection. Each nonzero stock change creates a signed movement with its source ID. A failed edit rolls back lines, totals, stock and movements together.
 
-Only pending orders can transition. Delivery sets `deliveredAt` once without another deduction. Cancellation releases the reservation once. Repeating cancellation succeeds without a second movement. A delivered order accepts only a payment flag edit. Payment status never changes profit or inventory.
+Pending orders can be delivered or cancelled. Delivered orders can be cancelled. Delivery sets `deliveredAt` once without another deduction. Cancellation restores each item quantity once, including imported deliveries, without refunding payment. It retains the original financial and delivery snapshots. Repeating cancellation succeeds without a second movement. Delivered details allow customer name, phone, address, external reference and ad attribution changes without changing stock or financial snapshots. Payment changes are separate. Payment status never changes profit or inventory.
 
 ## Purchases and product cost
 
@@ -39,9 +39,9 @@ The courier settlement formula remains undefined. The collections figure is a cu
 
 ## Dates
 
-Timestamps use UTC storage. Date-only inputs and daily grouping use `Asia/Beirut`. Local days start inclusively and end at the first instant of the next local day, including DST transitions. Calendar columns such as purchase date and Windsor spend date compare directly to the inclusive dates.
+Timestamps use UTC storage. Date-only inputs and daily grouping use `Asia/Dubai`. Local days start inclusively and end at the first instant of the next local day, at UTC+4 throughout the year. Calendar columns such as purchase date and Windsor spend date compare directly to the inclusive dates.
 
-- Sales and profit summaries, product metrics, advertising revenue and daily and monthly charts filter delivered orders by `createdAt` in Beirut. An order delivered later contributes to its creation period. A null `deliveredAt` does not affect sales eligibility.
+- Sales and profit summaries, product metrics, advertising revenue and daily and monthly charts filter delivered orders by `createdAt` in Dubai. An order delivered later contributes to its creation period. A null `deliveredAt` does not affect sales eligibility.
 - Order lists, status counts and delivery rate use `createdAt` across statuses. Dated courier collection filters still use `deliveredAt`.
 - Spend uses Windsor's source date. Daily spend appears on that day even if delivery occurs on another day.
 

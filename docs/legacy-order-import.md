@@ -49,7 +49,7 @@ npm run import:orders -- --mapping ../viora-map.json --dry-run
 npm run import:orders -- --mapping ../viora-map.json --apply
 ```
 
-Both modes read the source again and print a plan before inserting. Run during a stable source window. The tool loads the projected records in memory. Review status totals, Beirut creation months, UTC date bounds, missing delivery dates, missing or conflicting numbers, mapping issues, pending orders, existing keys and financial discrepancies. The customer total is the sum of quantity times historical price plus delivery charged. Delivery expense is stored separately. Values outside destination precision, conflicting numbers, mismatches and unresolved links block the entire affected order. Apply writes only eligible orders in one transaction. Check the final imported count after commit. A database error rolls back the batch.
+Both modes read the source again and print a plan before inserting. Run during a stable source window. The tool loads the projected records in memory. Review status totals, Dubai creation months, UTC date bounds, missing delivery dates, missing or conflicting numbers, mapping issues, pending orders, existing keys and financial discrepancies. The customer total is the sum of quantity times historical price plus delivery charged. Delivery expense is stored separately. Values outside destination precision, conflicting numbers, mismatches and unresolved links block the entire affected order. Apply writes only eligible orders in one transaction. Check the final imported count after commit. A database error rolls back the batch.
 
 PostgreSQL generates IDs. The Mongo key is unique even after archival. Repeating the command skips existing keys without updating any values. The original number appears in `legacyOrderNumber`, `orderId` and the display reference `LEG-<number>`. For older unnumbered records the latter two use the Mongo ID and `legacyOrderNumber` stays null. No campaign field is read. No purchase invoice is created. Delivered and cancelled rows leave stock and movements untouched.
 
@@ -65,7 +65,7 @@ Preview again. Only exact quantities with distinct available products and suffic
 
 ## Historical reporting
 
-The importer writes the source instants in UTC, retaining milliseconds. Creation filters use Beirut calendar days. A delivered order without a delivery date stays delivered and appears in `deliveredMissingDeliveredAt`. It contributes to sales and profits on its original Beirut creation date. No delivery timestamp is inferred. See [frontend handoff](frontend-handoff.md#imported-orders) for the missing-date indicator, unknown collection state and administrator completion API.
+The importer writes the source instants in UTC, retaining milliseconds. Creation filters use Dubai calendar days. A delivered order without a delivery date stays delivered and appears in `deliveredMissingDeliveredAt`. It contributes to sales and profits on its original Dubai creation date. No delivery timestamp is inferred. See [frontend handoff](frontend-handoff.md#imported-orders) for the missing-date indicator, unknown collection state and administrator completion API.
 
 LEGACY_MONGO_URI="mongodb://read:adhm1234@ac-zygd5hm-shard-00-00.djoocsw.mongodb.net:27017,ac-zygd5hm-shard-00-01.djoocsw.mongodb.net:27017,ac-zygd5hm-shard-00-02.djoocsw.mongodb.net:27017/?ssl=true&replicaSet=atlas-4l9j5a-shard-0&authSource=admin"
 LEGACY_MONGO_USER="read"

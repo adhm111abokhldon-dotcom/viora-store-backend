@@ -206,11 +206,11 @@ describe('AdvertisingPerformanceService', () => {
       expect.arrayContaining([
         [
           'order.createdAt >= :rangeStart',
-          { rangeStart: new Date('2025-03-09T22:00:00.000Z') },
+          { rangeStart: new Date('2025-03-09T20:00:00.000Z') },
         ],
         [
           'order.createdAt < :rangeEnd',
-          { rangeEnd: new Date('2025-03-11T22:00:00.000Z') },
+          { rangeEnd: new Date('2025-03-11T20:00:00.000Z') },
         ],
       ]),
     );

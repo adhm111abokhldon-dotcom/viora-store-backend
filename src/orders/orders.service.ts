@@ -3,7 +3,6 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  ForbiddenException,
 } from '@nestjs/common';
 
 import { DataSource, EntityManager } from 'typeorm';
@@ -19,7 +18,6 @@ import { InventoryMovementType } from '../inventory/entities/inventory-movement.
 import { FinanceService } from '../finance/finance.service.js';
 
 import { CreateOrderDto } from './dto/create-order.dto.js';
-import type { CompleteLegacyOrderDto } from './dto/complete-legacy-order.dto.js';
 import { UpdateOrderDto } from './dto/update-order.dto.js';
 import { FindOrdersDto } from './dto/find-orders.dto.js';
 import { OrderStatus } from './enums/order-status.enum.js';
@@ -181,12 +179,17 @@ export class OrdersService {
         'CASE WHEN COUNT(order.totalAmount) = COUNT(*) THEN SUM(order.totalAmount) END',
         'amount',
       )
-      .andWhere('order.status = :delivered', { delivered: OrderStatus.DELIVERED })
+      .addSelect(
+        'CASE WHEN COUNT(order.deliveryCost) = COUNT(*) THEN SUM(order.deliveryCost) END',
+        'deliveryCostTotal',
+      )
+      .andWhere('order.status = :delivered', {
+        delivered: OrderStatus.DELIVERED,
+      })
       .andWhere('order.isPaymentReceived IS NOT NULL')
       .groupBy('order.isPaymentReceived');
 
-    queryBuilder
-      .leftJoinAndSelect('order.items', 'item');
+    queryBuilder.leftJoinAndSelect('order.items', 'item');
 
     if (query.status) {
       queryBuilder.andWhere('order.status = :status', {
@@ -208,16 +211,22 @@ export class OrdersService {
 
     const [[data, total], rows] = await Promise.all([
       queryBuilder.getManyAndCount(),
-      totals.getRawMany<{ received: boolean; count: string; amount: string | null }>(),
+      totals.getRawMany<{
+        received: boolean;
+        count: string;
+        amount: string | null;
+        deliveryCostTotal: string | null;
+      }>(),
     ]);
     const collections: OrdersResponseDto['collections'] = {
-      collected: { count: 0, amount: '0.00' },
-      uncollected: { count: 0, amount: '0.00' },
+      collected: { count: 0, amount: '0.00', deliveryCostTotal: '0.00' },
+      uncollected: { count: 0, amount: '0.00', deliveryCostTotal: '0.00' },
     };
     for (const row of rows) {
       collections[row.received ? 'collected' : 'uncollected'] = {
         count: Number(row.count),
         amount: row.amount,
+        deliveryCostTotal: row.deliveryCostTotal,
       };
     }
 
@@ -292,40 +301,19 @@ export class OrdersService {
     return this.update(id, { status: OrderStatus.DELIVERED });
   }
 
-  async completeLegacy(id: number, dto: CompleteLegacyOrderDto) {
-    if (
-      dto.address === undefined &&
-      dto.isPaymentReceived === undefined &&
-      dto.adId === undefined
-    ) {
-      throw new BadRequestException(
-        'Provide address, isPaymentReceived or adId',
-      );
-    }
-    return this.dataSource.transaction(async (manager) => {
-      const order = await manager
-        .getRepository(Order)
-        .findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (!order) throw new NotFoundException('Order not found');
-      if (!order.legacyMongoId)
-        throw new BadRequestException('Only imported orders can be completed');
-      if (dto.adId !== undefined) await this.findAd(manager, dto.adId);
-      // Restrict the write to these columns and preserve the historical updatedAt.
-      await manager.query(
-        `UPDATE orders SET address=COALESCE($2,address),
-        "isPaymentReceived"=COALESCE($3,"isPaymentReceived"), "adId"=COALESCE($4,"adId")
-        WHERE id=$1 AND "legacyMongoId" IS NOT NULL`,
-        [id, dto.address?.trim(), dto.isPaymentReceived, dto.adId],
-      );
-      return this.reload(manager, id);
-    });
+  cancel(id: number, reason?: string) {
+    return this.applyUpdate(id, { status: OrderStatus.CANCELLED }, { reason });
   }
 
-  cancel(id: number) {
-    return this.update(id, { status: OrderStatus.CANCELLED });
+  update(id: number, dto: UpdateOrderDto) {
+    return this.applyUpdate(id, dto);
   }
 
-  async update(id: number, dto: UpdateOrderDto) {
+  private async applyUpdate(
+    id: number,
+    dto: UpdateOrderDto,
+    cancellation?: { reason?: string },
+  ) {
     const edits = Object.entries(dto).filter(
       ([key, value]) => key !== 'status' && value !== undefined,
     );
@@ -344,33 +332,50 @@ export class OrdersService {
       if (!order) throw new NotFoundException('Order not found');
 
       if (
-        order.legacyMongoId &&
-        (dto.address !== undefined ||
-          dto.adId !== undefined ||
-          (dto.isPaymentReceived !== undefined &&
-            order.isPaymentReceived === null))
+        order.status === OrderStatus.DELIVERED &&
+        dto.status !== undefined &&
+        !cancellation
       ) {
-        throw new ForbiddenException(
-          'Use the admin legacy-details operation to complete this order',
+        throw new BadRequestException(
+          'Use the cancellation action for delivered orders',
         );
       }
       if (dto.status !== undefined) {
-        await this.transition(manager, order, dto.status);
+        await this.transition(manager, order, dto.status, cancellation?.reason);
       } else if (order.status === OrderStatus.CANCELLED) {
         throw new BadRequestException('Cancelled orders cannot be modified');
       } else if (order.status === OrderStatus.DELIVERED) {
-        if (edits.length !== 1 || dto.isPaymentReceived === undefined) {
+        const paymentOnly =
+          edits.length === 1 && dto.isPaymentReceived !== undefined;
+        if (
+          !paymentOnly &&
+          (!edits.length ||
+            edits.some(
+              ([key]) =>
+                ![
+                  'customerName',
+                  'phone',
+                  'address',
+                  'orderId',
+                  'adId',
+                ].includes(key),
+            ))
+        ) {
           throw new BadRequestException(
-            'Delivered orders can only have isPaymentReceived updated',
+            'Edit delivered order details or send payment separately',
           );
         }
-        if (order.isPaymentReceived !== dto.isPaymentReceived) {
-          // Avoid TypeORM's automatic updatedAt write on a collection toggle.
-          await manager.query(
-            'UPDATE orders SET "isPaymentReceived" = $1 WHERE id = $2',
-            [dto.isPaymentReceived, id],
-          );
-        }
+        // Preserve historical timestamps and never save items or financial fields.
+        await orders.update(id, {
+          orderId: dto.orderId,
+          ad:
+            dto.adId == null ? dto.adId : await this.findAd(manager, dto.adId),
+          customerName: dto.customerName,
+          phone: dto.phone,
+          address: dto.address,
+          isPaymentReceived: dto.isPaymentReceived,
+          updatedAt: () => '"updatedAt"',
+        });
       } else {
         for (const field of [
           'customerName',
@@ -387,7 +392,8 @@ export class OrdersService {
         if (dto.isPaymentReceived !== undefined)
           order.isPaymentReceived = dto.isPaymentReceived;
         if (dto.adId !== undefined)
-          order.ad = await this.findAd(manager, dto.adId);
+          order.ad =
+            dto.adId === null ? null : await this.findAd(manager, dto.adId);
 
         if (dto.items !== undefined) {
           const oldItems = await this.readItems(manager, id);
@@ -406,7 +412,7 @@ export class OrdersService {
         ) {
           await this.saveTotal(manager, order);
         } else {
-          await orders.save(order);
+          await this.savePending(manager, order);
         }
       }
       return this.reload(manager, id);
@@ -417,11 +423,16 @@ export class OrdersService {
     manager: EntityManager,
     order: Order,
     status: OrderStatus,
+    cancellationReason?: string,
   ) {
     if (status === OrderStatus.CANCELLED && order.status === status) return;
     if (
-      order.status !== OrderStatus.PENDING ||
-      status === OrderStatus.PENDING
+      status === OrderStatus.PENDING ||
+      (order.status !== OrderStatus.PENDING &&
+        !(
+          order.status === OrderStatus.DELIVERED &&
+          status === OrderStatus.CANCELLED
+        ))
     ) {
       throw new BadRequestException(
         `Cannot change order status from ${order.status} to ${status}`,
@@ -430,6 +441,8 @@ export class OrdersService {
     if (status === OrderStatus.DELIVERED) {
       order.deliveredAt ??= new Date();
     } else {
+      order.cancelledAt = new Date();
+      order.cancellationReason = cancellationReason ?? 'Not specified';
       const items = await this.readItems(manager, order.id);
       const products = await this.inventoryService.lockProducts(
         manager,
@@ -531,7 +544,24 @@ export class OrdersService {
       order.deliveryCost,
     );
     order.totalAmount = this.financeService.fromCents(totals.totalRevenueCents);
-    await manager.getRepository(Order).save(order);
+    await this.savePending(manager, order);
+  }
+
+  private async savePending(manager: EntityManager, order: Order) {
+    const orders = manager.getRepository(Order);
+    if (!order.legacyMongoId) return orders.save(order);
+    return orders.update(order.id, {
+      orderId: order.orderId,
+      customerName: order.customerName,
+      phone: order.phone,
+      address: order.address,
+      ad: order.ad,
+      deliveryCost: order.deliveryCost,
+      deliveryCharged: order.deliveryCharged,
+      totalAmount: order.totalAmount,
+      isPaymentReceived: order.isPaymentReceived,
+      updatedAt: () => '"updatedAt"',
+    });
   }
 
   private async reload(manager: EntityManager, id: number) {
