@@ -1480,4 +1480,194 @@ describe.skipIf(!hasTestDatabase)('Viora API (PostgreSQL)', () => {
     });
     expect((await api().get('/api/orders/1')).body.totalAmount).toBe('20.00');
   });
+
+  it('localizes public fields without rewriting canonical data or making stock movements', async () => {
+    const url = '/api/products/storefront';
+    await seedProducts({
+      ...newItem('A'),
+      isVisible: true,
+      nameAr: 'عربي',
+      nameEn: 'English',
+      description: 'Legacy',
+      descriptionAr: 'وصف',
+      benefitsEn: 'Benefit',
+      seoTitleAr: 'عنوان',
+      seoTitleEn: 'Title',
+      seoDescriptionEn: 'Summary',
+      ingredientsAr: 'مكونات',
+    });
+    const before = await movements();
+    for (const suffix of ['', '?lang=en']) {
+      const { body } = await api()
+        .get(url + '/a' + suffix)
+        .expect(200);
+      expect(body).toMatchObject({
+        name: 'English',
+        description: 'Legacy',
+        ingredients: 'مكونات',
+        seoTitle: 'Title',
+        skinConcerns: [],
+        category: null,
+        isBestSeller: false,
+        isFeatured: false,
+        sortOrder: 0,
+      });
+      for (const key of ['costPrice', 'stockQuantity', 'nameAr', 'isVisible'])
+        expect(body).not.toHaveProperty(key);
+    }
+    const ar = {
+      name: 'عربي',
+      description: 'وصف',
+      benefits: 'Benefit',
+      seoTitle: 'عنوان',
+      seoDescription: 'Summary',
+    };
+    expect((await api().get(url + '/a?lang=ar')).body).toMatchObject(ar);
+    const list = (await api().get(url + '?lang=ar')).body;
+    expect(list).toMatchObject([ar]);
+    expect(list[0]).not.toHaveProperty('costPrice');
+    await editProduct('a', { nameAr: ' ', seoTitleAr: null }).expect(200);
+    expect((await api().get(url + '/a?lang=ar')).body).toMatchObject({
+      name: 'English',
+      seoTitle: 'Title',
+    });
+    await editProduct('a', { nameEn: null }).expect(200);
+    expect((await api().get(url + '/a?lang=ar')).body.name).toBe('A');
+    expect((await api().get('/api/products/a')).body).toMatchObject({
+      name: 'A',
+      description: 'Legacy',
+      nameEn: null,
+      slug: 'a',
+    });
+    expect(await movements()).toEqual(before);
+  });
+
+  it('filters and sorts only visible active products and preserves stock edits', async () => {
+    const meta = {
+      brand: 'Viora',
+      category: 'cream',
+      skinConcerns: ['hydration', 'glow'],
+      isFeatured: true,
+      isBestSeller: true,
+      sortOrder: 5,
+    };
+    await seedProducts(
+      { ...newItem('A'), ...meta, isVisible: true },
+      { ...newItem('B'), ...meta },
+      { ...newItem('C'), isVisible: true },
+      { ...newItem('D'), ...meta, isVisible: true },
+    );
+    const url = '/api/products/storefront';
+    const query =
+      '?brand=Viora&category=cream&concern=glow&featured=true&bestSeller=true';
+    await api()
+      .get(url + '/b')
+      .expect(404);
+    await db.query('UPDATE products SET "createdAt"=$1', ['2025-01-01']);
+    expect(
+      (await api().get(url)).body.map((p: { slug: string }) => p.slug),
+    ).toEqual(['d', 'a', 'c']);
+    await api().delete('/api/products/d').expect(200);
+    await api()
+      .get(url + '/d?lang=ar')
+      .expect(404);
+    expect((await api().get(url + query)).body).toMatchObject([
+      { ...meta, name: 'A' },
+    ]);
+    for (const q of [
+      'brand=Else',
+      'category=mask',
+      'concern=pigmentation',
+      'featured=false',
+      'bestSeller=false',
+    ])
+      expect(
+        (await api().get(url + '?' + q)).body.some(
+          (p: { slug: string }) => p.slug === 'a',
+        ),
+      ).toBe(false);
+    const before = await movements();
+    const { body } = await editProduct('a', {
+      name: 'Updated',
+      brand: 'Changed',
+      defaultSalePrice: 12,
+      costPrice: 3,
+      stockQuantity: 7,
+      size: 50,
+      sizeUnit: 'ml',
+      isVisible: false,
+      category: null,
+      skinConcerns: [],
+      isFeatured: false,
+      sortOrder: 0,
+    }).expect(200);
+    expect(body).toMatchObject({
+      slug: 'a',
+      name: 'Updated',
+      brand: 'Changed',
+      defaultSalePrice: '12.00',
+      costPrice: '3.00',
+      stockQuantity: 7,
+      size: '50',
+      isVisible: false,
+      category: null,
+      skinConcerns: [],
+      isFeatured: false,
+      sortOrder: 0,
+    });
+    expect((await movements()).slice(before.length)).toMatchObject([
+      { type: 'manual_adjustment', quantityChange: -3 },
+    ]);
+  });
+
+  it('rejects invalid storefront metadata and query parameters', async () => {
+    for (const change of [
+      { category: 'bad' },
+      { skinConcerns: ['bad'] },
+      { skinConcerns: ['glow', 'glow'] },
+      { sortOrder: -1 },
+      { sortOrder: 0.5 },
+      { isFeatured: 'true' },
+      { isBestSeller: null },
+      { seoTitleEn: 'a'.repeat(71) },
+      { seoDescriptionAr: 'a'.repeat(181) },
+    ])
+      await createProduct({ ...newItem('A'), ...change }).expect(400);
+    for (const suffix of [
+      '?lang=fr',
+      '/a?lang=fr',
+      '?category=x',
+      '?concern=x',
+      '?featured=1',
+      '?bestSeller=yes',
+    ])
+      await api()
+        .get('/api/products/storefront' + suffix)
+        .expect(400);
+  });
+
+  it('edits storefront text alongside a gallery upload without adjusting stock', async () => {
+    await seedProducts({ ...newItem('A'), isVisible: true });
+    const before = await movements();
+    images.uploadImage.mockResolvedValueOnce({
+      public_id: 'gallery',
+      secure_url: 'https://example.test/gallery',
+    });
+    await api()
+      .patch('/api/products/a')
+      .field(
+        'data',
+        JSON.stringify({
+          product: { nameEn: 'Edited' },
+          images: { additions: [{ fileIndex: 0, type: 'main', sortOrder: 0 }] },
+        }),
+      )
+      .attach('files', Buffer.from('sample'), 'a.jpg')
+      .expect(200);
+    expect((await api().get('/api/products/storefront/a')).body).toMatchObject({
+      name: 'Edited',
+      images: ['https://example.test/gallery'],
+    });
+    expect(await movements()).toEqual(before);
+  });
 });

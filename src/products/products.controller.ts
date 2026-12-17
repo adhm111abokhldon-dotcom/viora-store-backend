@@ -1,3 +1,4 @@
+import { LanguageQuery, StorefrontQuery } from './dtos/storefront-query.dto.js';
 import {
   BadRequestException,
   Body,
@@ -71,13 +72,16 @@ export class ProductsController {
   }
 
   @Get('storefront')
-  findStorefront() {
-    return this.productsService.findStorefrontProducts();
+  findStorefront(@Query() query: StorefrontQuery) {
+    return this.productsService.findStorefrontProducts(query);
   }
 
   @Get('storefront/:slug')
-  findStorefrontOne(@Param('slug') slug: string) {
-    return this.productsService.findStorefrontProduct(slug);
+  findStorefrontOne(
+    @Param('slug') slug: string,
+    @Query() query: LanguageQuery,
+  ) {
+    return this.productsService.findStorefrontProduct(slug, query.lang);
   }
 
   @Get(':slug')

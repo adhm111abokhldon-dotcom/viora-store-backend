@@ -1,3 +1,4 @@
+import type { Category, Concern } from '../storefront.js';
 import {
   Column,
   DeleteDateColumn,
@@ -64,6 +65,69 @@ export class Product {
   size: string | null;
   @Column({ type: 'varchar', length: 10, nullable: true })
   sizeUnit: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 150 })
+  nameEn: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 150 })
+  nameAr: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  shortDescriptionEn: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  shortDescriptionAr: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  descriptionEn: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  descriptionAr: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  benefitsEn: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  benefitsAr: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  ingredientsEn: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  ingredientsAr: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  howToUseEn: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  howToUseAr: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 70 })
+  seoTitleEn: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 70 })
+  seoTitleAr: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 180 })
+  seoDescriptionEn: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 180 })
+  seoDescriptionAr: string | null;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  category: Category | null;
+
+  @Column({ type: 'varchar', array: true, default: () => "'{}'" })
+  skinConcerns: Concern[];
+
+  @Column({ default: false })
+  isFeatured: boolean;
+
+  @Column({ default: false })
+  isBestSeller: boolean;
+
+  @Column({ type: 'integer', default: 0 })
+  sortOrder: number;
 
   // Website visibility
   @Column({ default: false })

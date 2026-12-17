@@ -1,5 +1,14 @@
 import {
+  categories,
+  concerns,
+  type Category,
+  type Concern,
+} from '../storefront.js';
+import {
   IsBoolean,
+  IsIn,
+  IsArray,
+  ArrayUnique,
   IsInt,
   Max,
   ValidateIf,
@@ -80,4 +89,98 @@ export class UpdateProductDto {
   @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isVisible?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  nameEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  nameAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  shortDescriptionEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  shortDescriptionAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  descriptionEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  descriptionAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  benefitsEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  benefitsAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  ingredientsEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  ingredientsAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  howToUseEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  howToUseAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(70)
+  seoTitleEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(70)
+  seoTitleAr?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  seoDescriptionEn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  seoDescriptionAr?: string | null;
+
+  @IsOptional()
+  @IsIn(categories)
+  category?: Category | null;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(concerns, { each: true })
+  skinConcerns?: Concern[];
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  isFeatured?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  isBestSeller?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(2147483647)
+  sortOrder?: number;
 }

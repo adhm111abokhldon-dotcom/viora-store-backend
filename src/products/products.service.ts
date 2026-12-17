@@ -1,3 +1,5 @@
+import { localized, type Language } from './storefront.js';
+import type { StorefrontQuery } from './dtos/storefront-query.dto.js';
 import {
   Injectable,
   ConflictException,
@@ -10,7 +12,13 @@ import {
   InventoryMovement,
   InventoryMovementType,
 } from '../inventory/entities/inventory-movement.entity.js';
-import { Repository, ILike, Brackets, QueryFailedError } from 'typeorm';
+import {
+  Repository,
+  ArrayContains,
+  ILike,
+  Brackets,
+  QueryFailedError,
+} from 'typeorm';
 
 import { Product } from './entities/product.entity.js';
 import { UpdateProductDto } from './dtos/update-product.dto.js';
@@ -137,20 +145,58 @@ export class ProductsService {
     }
   }
 
-  private toPublicProduct(product: Product) {
+  private toPublicProduct(product: Product, lang: Language = 'en') {
     return {
       id: product.id,
-      name: product.name,
+      name:
+        localized(lang, product.nameEn, product.nameAr, product.name) ??
+        product.name,
       productNumber: product.productNumber,
       brand: product.brand,
       slug: product.slug,
       defaultSalePrice: product.defaultSalePrice,
       isAvailable: product.isAvailable,
-      shortDescription: product.shortDescription,
-      description: product.description,
-      benefits: product.benefits,
-      ingredients: product.ingredients,
-      howToUse: product.howToUse,
+      shortDescription: localized(
+        lang,
+        product.shortDescriptionEn,
+        product.shortDescriptionAr,
+        product.shortDescription,
+      ),
+      description: localized(
+        lang,
+        product.descriptionEn,
+        product.descriptionAr,
+        product.description,
+      ),
+      benefits: localized(
+        lang,
+        product.benefitsEn,
+        product.benefitsAr,
+        product.benefits,
+      ),
+      ingredients: localized(
+        lang,
+        product.ingredientsEn,
+        product.ingredientsAr,
+        product.ingredients,
+      ),
+      howToUse: localized(
+        lang,
+        product.howToUseEn,
+        product.howToUseAr,
+        product.howToUse,
+      ),
+      seoTitle: localized(lang, product.seoTitleEn, product.seoTitleAr),
+      seoDescription: localized(
+        lang,
+        product.seoDescriptionEn,
+        product.seoDescriptionAr,
+      ),
+      category: product.category,
+      skinConcerns: product.skinConcerns,
+      isFeatured: product.isFeatured,
+      isBestSeller: product.isBestSeller,
+      sortOrder: product.sortOrder,
       size: product.size,
       sizeUnit: product.sizeUnit,
       images: (product.images ?? []).map((image) => image.url),
@@ -202,19 +248,32 @@ export class ProductsService {
     return product;
   }
 
-  findStorefrontProducts() {
+  findStorefrontProducts(query: StorefrontQuery = {}) {
     return this.productRepository
       .find({
-        where: { isVisible: true },
+        where: {
+          isVisible: true,
+          ...(query.brand?.trim() ? { brand: query.brand.trim() } : {}),
+          ...(query.category ? { category: query.category } : {}),
+          ...(query.concern
+            ? { skinConcerns: ArrayContains([query.concern]) }
+            : {}),
+          ...(query.featured !== undefined
+            ? { isFeatured: query.featured === 'true' }
+            : {}),
+          ...(query.bestSeller !== undefined
+            ? { isBestSeller: query.bestSeller === 'true' }
+            : {}),
+        },
         relations: { images: true },
-        order: { createdAt: 'DESC' },
+        order: { sortOrder: 'DESC', createdAt: 'DESC', id: 'DESC' },
       })
       .then((products) =>
-        products.map((product) => this.toPublicProduct(product)),
+        products.map((product) => this.toPublicProduct(product, query.lang)),
       );
   }
 
-  async findStorefrontProduct(slug: string) {
+  async findStorefrontProduct(slug: string, lang: Language = 'en') {
     const product = await this.productRepository.findOne({
       where: { slug, isVisible: true },
       relations: { images: true },
@@ -224,7 +283,7 @@ export class ProductsService {
       throw new NotFoundException('Product not found');
     }
 
-    return this.toPublicProduct(product);
+    return this.toPublicProduct(product, lang);
   }
 
   async archive(slug: string) {
@@ -374,6 +433,32 @@ export class ProductsService {
           if (dto.ingredients !== undefined)
             product.ingredients = dto.ingredients;
           if (dto.howToUse !== undefined) product.howToUse = dto.howToUse;
+          for (const key of [
+            'nameEn',
+            'nameAr',
+            'shortDescriptionEn',
+            'shortDescriptionAr',
+            'descriptionEn',
+            'descriptionAr',
+            'benefitsEn',
+            'benefitsAr',
+            'ingredientsEn',
+            'ingredientsAr',
+            'howToUseEn',
+            'howToUseAr',
+            'seoTitleEn',
+            'seoTitleAr',
+            'seoDescriptionEn',
+            'seoDescriptionAr',
+            'category',
+            'skinConcerns',
+            'isFeatured',
+            'isBestSeller',
+            'sortOrder',
+          ] as const) {
+            if (dto[key] !== undefined)
+              Object.assign(product, { [key]: dto[key] });
+          }
           if (dto.size !== undefined) {
             product.size = dto.size === null ? null : String(dto.size);
           }
