@@ -8,6 +8,7 @@ import { ProductsService } from './products.service.js';
 import { ProductImagesService } from './product-images.service.js';
 
 describe('ProductsService', () => {
+  let moduleImages: ProductImagesService;
   let service: ProductsService;
   let productRepository: {
     createQueryBuilder: ReturnType<typeof vi.fn>;
@@ -30,6 +31,7 @@ describe('ProductsService', () => {
     slug: 'hydrating-serum',
     costPrice: '5.00',
     defaultSalePrice: '20.00',
+    discountPercentage: 50,
     stockQuantity: 12,
     isAvailable: true,
     isVisible: true,
@@ -72,7 +74,62 @@ describe('ProductsService', () => {
       ],
     }).compile();
 
+    moduleImages = module.get(ProductImagesService);
     service = module.get<ProductsService>(ProductsService);
+  });
+
+  it('preserves omitted metadata and regular prices through discount and concern edits', async () => {
+    const row = {
+      ...product,
+      category: 'serum',
+      skinConcerns: ['fine-lines'],
+      discountPercentage: null,
+    };
+    const repo = {
+      findOne: vi.fn().mockResolvedValue(row),
+      save: vi
+        .fn()
+        .mockImplementation((value: Product) => Promise.resolve(value)),
+    };
+    Object.assign(productRepository, {
+      manager: {
+        transaction: (work: (manager: unknown) => unknown) =>
+          work({ getRepository: () => repo }),
+      },
+    });
+    Object.assign(moduleImages, {
+      updateImages: vi.fn().mockResolvedValue([]),
+      deleteCloudinaryImages: vi.fn(),
+    });
+    const update = (patch: Parameters<ProductsService['update']>[1]) =>
+      service.update(product.slug, patch, [], {});
+    await update({ category: 'bundle' });
+    expect(row.skinConcerns).toEqual(['fine-lines']);
+    await update({
+      skinConcerns: ['glow', 'hydration'],
+      discountPercentage: 10,
+    });
+    expect(row).toMatchObject({ category: 'bundle', discountPercentage: 10 });
+    await update({ brand: 'Another' });
+    expect(row.skinConcerns).toEqual(['glow', 'hydration']);
+    await update({
+      category: 'cream',
+      skinConcerns: ['hydration'],
+      discountPercentage: 50,
+    });
+    expect(row).toMatchObject({
+      category: 'cream',
+      skinConcerns: ['hydration'],
+      discountPercentage: 50,
+      defaultSalePrice: '20.00',
+    });
+    await update({ skinConcerns: [], discountPercentage: 0 });
+    expect(row).toMatchObject({
+      skinConcerns: [],
+      discountPercentage: null,
+      defaultSalePrice: '20.00',
+      costPrice: '5.00',
+    });
   });
 
   it('combines search and multiple filters with pagination metadata', async () => {
@@ -86,11 +143,12 @@ describe('ProductsService', () => {
       limit: 1,
     });
 
-    expect(productRepository.createQueryBuilder).toHaveBeenCalledWith('product');
-    expect(queryBuilder.where).toHaveBeenCalledWith(
-      expect.any(Brackets),
-      { search: '%serum%' },
+    expect(productRepository.createQueryBuilder).toHaveBeenCalledWith(
+      'product',
     );
+    expect(queryBuilder.where).toHaveBeenCalledWith(expect.any(Brackets), {
+      search: '%serum%',
+    });
     expect(queryBuilder.andWhere).toHaveBeenCalledTimes(3);
     expect(queryBuilder.where.mock.calls[0][0]).toBeInstanceOf(Brackets);
     expect(queryBuilder.where.mock.calls[0][1]).toEqual({
@@ -134,6 +192,7 @@ describe('ProductsService', () => {
     expect(result).toMatchObject({
       name: product.name,
       defaultSalePrice: product.defaultSalePrice,
+      discountPercentage: 50,
       description: product.description,
       images: ['https://example.test/serum.jpg'],
       isAvailable: true,

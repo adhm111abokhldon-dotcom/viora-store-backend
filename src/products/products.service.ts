@@ -155,6 +155,7 @@ export class ProductsService {
       brand: product.brand,
       slug: product.slug,
       defaultSalePrice: product.defaultSalePrice,
+      discountPercentage: product.discountPercentage ?? null,
       isAvailable: product.isAvailable,
       shortDescription: localized(
         lang,
@@ -421,6 +422,9 @@ export class ProductsService {
           if (dto.costPrice !== undefined)
             product.costPrice = dto.costPrice.toFixed(2);
           if (dto.brand !== undefined) product.brand = dto.brand;
+          if (dto.discountPercentage !== undefined) {
+            product.discountPercentage = dto.discountPercentage || null;
+          }
           if (dto.defaultSalePrice !== undefined) {
             product.defaultSalePrice = dto.defaultSalePrice.toFixed(2);
           }

@@ -44,6 +44,12 @@ export class UpdateProductDto {
   @Max(99999999.99)
   defaultSalePrice?: number;
 
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  discountPercentage?: number | null;
+
   @ValidateIf((_, value) => value !== undefined)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

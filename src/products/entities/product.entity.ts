@@ -41,6 +41,9 @@ export class Product {
   @Column({ type: 'numeric', precision: 10, scale: 2 })
   defaultSalePrice: string;
 
+  @Column({ type: 'smallint', nullable: true })
+  discountPercentage: number | null;
+
   // Inventory
   @Column({ type: 'integer', default: 0 })
   stockQuantity: number;
